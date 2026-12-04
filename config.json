@@ -1,0 +1,7 @@
+{
+  "_note": "browserChannel/headless can be overridden per host with PPBOT_CHANNEL / PPBOT_HEADLESS. Headed is the default because bank portals often treat headless browsers differently; the cloud runner gives it a virtual screen.",
+  "browserChannel": "msedge",
+  "headless": false,
+  "viewport": { "width": 1440, "height": 900 },
+  "stepTimeoutMs": 30000
+}

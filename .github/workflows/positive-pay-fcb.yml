@@ -1,0 +1,66 @@
+# Runs the Screenshot Bot in the cloud: no laptop, no user.
+# Started by the Power Automate relay flow (GitHub connector -> "Create a repository dispatch
+# event", event type positive-pay-fcb, payload { emailText, receivedAt }) or by hand from the
+# Actions tab for a test.
+#
+# The bot sits at the root of this repository; this file must be on the default branch.
+#
+# Repository secrets needed (Settings -> Secrets and variables -> Actions), typed in by the owner:
+#   FCB_USER_ID, FCB_PASSWORD
+#   FCB_BROWSER_STATE  registered-device state from register-device.ps1 -CopyForCloud, so FCB does
+#                      not ask this fresh cloud browser for a one-time code
+#   TEAMS_WEBHOOK_URL  HTTP URL of the flow "Positive Pay Screenshot - Post to Teams (Pilot)"
+#
+# Keep this repository PRIVATE: run logs and failure screenshots of a public repository are public.
+#
+# If FCB still asks for a code from the cloud, change runs-on to a self-hosted runner on a small
+# always-on VM and register that VM's browser once; nothing else in the tool changes.
+
+name: Positive Pay screenshot - FCB
+
+on:
+  repository_dispatch:
+    types: [positive-pay-fcb]
+  workflow_dispatch:
+    inputs:
+      accounts:
+        description: Last 4 digits of the account(s), comma separated
+        required: true
+        default: "9086"
+
+# One bank session at a time for this user; a second alert waits instead of logging in on top.
+concurrency:
+  group: positive-pay-fcb
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Capture and hand over to Teams flow
+        run: xvfb-run -a node src/run.mjs --bank FCB
+        env:
+          PPBOT_DATA: ${{ runner.temp }}/ppbot
+          PPBOT_CHANNEL: chrome
+          PPBOT_FCB_USER_ID: ${{ secrets.FCB_USER_ID }}
+          PPBOT_FCB_PASSWORD: ${{ secrets.FCB_PASSWORD }}
+          PPBOT_FCB_STATE: ${{ secrets.FCB_BROWSER_STATE }}
+          PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
+      - name: Keep the failure screenshot for one day
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics
+          path: ${{ runner.temp }}/ppbot/diagnostics
+          retention-days: 1
+          if-no-files-found: ignore

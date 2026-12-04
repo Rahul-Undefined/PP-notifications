@@ -1,0 +1,14 @@
+{
+  "name": "positive-pay-screenshot-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Separate helper for the Positive Pay alerts: logs in to the bank portal with a view-only user, screenshots the exceptions page and hands the image over for posting in Teams.",
+  "type": "module",
+  "scripts": {
+    "selftest": "node src/run.mjs --selftest",
+    "start": "node src/run.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}

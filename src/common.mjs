@@ -1,0 +1,104 @@
+import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Browser profile, screenshots and diagnostics. On a cloud runner PPBOT_DATA points at a temp folder
+// that is thrown away after the run; on a Windows PC it stays outside Documents/OneDrive on purpose.
+export const dataDir =
+  process.env.PPBOT_DATA ||
+  (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'PositivePayBot') : path.join(root, '.data'));
+
+export function ensureDir(dir) {
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function loadConfig() {
+  const cfg = JSON.parse(readFileSync(path.join(root, 'config.json'), 'utf8'));
+  if (process.env.PPBOT_CHANNEL) cfg.browserChannel = process.env.PPBOT_CHANNEL;
+  if (process.env.PPBOT_HEADLESS) cfg.headless = process.env.PPBOT_HEADLESS === 'true';
+  return cfg;
+}
+
+export function loadBank(bank) {
+  const file = path.join(process.env.PPBOT_BANKS || path.join(root, 'banks'), `${bank.toLowerCase()}.json`);
+  if (!existsSync(file)) throw new Error(`No bank file for "${bank}" (${file}).`);
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+/** List of "TODO" values still left in a bank file, as dotted paths. */
+export function findTodos(value, at = '') {
+  if (typeof value === 'string') return value.startsWith('TODO') ? [at] : [];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([k, v]) => (k === '_note' ? [] : findTodos(v, at ? `${at}.${k}` : k)));
+}
+
+/**
+ * Saved login for a bank. Never log the return value.
+ *  - Cloud runner: encrypted secrets arrive as PPBOT_<BANK>_USER_ID / _PASSWORD / _COMPANY_ID.
+ *  - Windows PC:   file written by set-credentials.ps1 (DPAPI: only that Windows user on that PC can read it).
+ */
+export function loadCreds(bank) {
+  const env = (name) => process.env[`PPBOT_${bank.toUpperCase()}_${name}`];
+  if (env('USER_ID') && env('PASSWORD')) {
+    return { userId: env('USER_ID'), password: env('PASSWORD'), ...(env('COMPANY_ID') ? { companyId: env('COMPANY_ID') } : {}) };
+  }
+  const file = path.join(dataDir, `${bank.toLowerCase()}.cred`);
+  if (!existsSync(file)) {
+    throw new Error(`No saved login for ${bank}: set the PPBOT_${bank.toUpperCase()}_* secrets, or run set-credentials.ps1 on a PC.`);
+  }
+  // .Trim(): the file ends with a line break, which ConvertTo-SecureString rejects.
+  const ps =
+    "$ErrorActionPreference = 'Stop';" +
+    '$s = (Get-Content -LiteralPath $env:PPBOT_CRED -Raw).Trim() | ConvertTo-SecureString;' +
+    '$p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s);' +
+    'try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }';
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      env: { ...process.env, PPBOT_CRED: file },
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return JSON.parse(out);
+  } catch {
+    // No details on purpose: the underlying error text must never carry the login.
+    throw new Error(`The saved login for ${bank} could not be read on this PC/user. Run set-credentials.ps1 again.`);
+  }
+}
+
+/** Where register.mjs saves the registered-device state on a PC. */
+export const statePath = (bank) => path.join(dataDir, `${bank.toLowerCase()}.state.json`);
+
+/**
+ * Registered-device state for cloud runs: PPBOT_<BANK>_STATE holds the saved state file, base64.
+ * On a PC this is not used; the bot's own browser profile already holds the registration.
+ */
+export function loadState(bank) {
+  const b64 = process.env[`PPBOT_${bank.toUpperCase()}_STATE`];
+  if (!b64) return null;
+  try {
+    return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+  } catch {
+    throw new Error(`PPBOT_${bank.toUpperCase()}_STATE is not valid (expected the base64 text copied by register-device.ps1).`);
+  }
+}
+
+/** "digitalbanking.firstcitizens.com" -> "firstcitizens.com"; IPs and localhost stay whole. */
+export function siteOf(url) {
+  const host = new URL(url).hostname;
+  return /^[\d.]+$/.test(host) || !host.includes('.') ? host : host.split('.').slice(-2).join('.');
+}
+
+export const last4 =(account) => String(account).replace(/\D/g, '').slice(-4);
+
+export function stamp(d = new Date()) {
+  return d.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+}
+
+export function log(...parts) {
+  console.log(new Date().toISOString(), ...parts);
+}
