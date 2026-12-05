@@ -20,6 +20,7 @@ export function loadConfig() {
   const cfg = JSON.parse(readFileSync(path.join(root, 'config.json'), 'utf8'));
   if (process.env.PPBOT_CHANNEL) cfg.browserChannel = process.env.PPBOT_CHANNEL;
   if (process.env.PPBOT_HEADLESS) cfg.headless = process.env.PPBOT_HEADLESS === 'true';
+  if (Number(process.env.PPBOT_STEP_TIMEOUT_MS) > 0) cfg.stepTimeoutMs = Number(process.env.PPBOT_STEP_TIMEOUT_MS);
   return cfg;
 }
 
@@ -61,8 +62,10 @@ export function loadCreds(bank) {
 /** Reads a DPAPI-protected text file (only the Windows user who wrote it, on that PC, can). */
 function readProtected(file) {
   // .Trim(): the file ends with a line break, which ConvertTo-SecureString rejects.
+  // UTF-8 out: otherwise a password with a non-ASCII character arrives garbled.
   const ps =
     "$ErrorActionPreference = 'Stop';" +
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8;' +
     '$s = (Get-Content -LiteralPath $env:PPBOT_CRED -Raw).Trim() | ConvertTo-SecureString;' +
     '$p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s);' +
     'try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }';

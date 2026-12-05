@@ -1,7 +1,7 @@
 # Runs the Screenshot Bot in the cloud: no laptop, no user.
 # Started by the Power Automate relay flow (GitHub connector -> "Create a repository dispatch
 # event", event type positive-pay-fcb, payload { emailText, receivedAt }) or by hand from the
-# Actions tab for a test.
+# Actions tab.
 #
 # The bot sits at the root of this repository; this file must be on the default branch.
 #
@@ -11,11 +11,11 @@
 #                      not ask this fresh cloud browser for a one-time code
 #   TEAMS_WEBHOOK_URL  HTTP URL of the flow "Positive Pay Screenshot - Post to Teams (Pilot)"
 #
-# This repository is public by the owner's choice (5 Dec 2026): the code and the run logs can be read
-# by anyone, so nothing here may print bank data. Secrets stay hidden; only this repository's own
-# workflows can use them (there is no pull_request trigger).
+# This repository is public by the owner's choice (5 Dec 2026): the code and these run logs can be
+# read by anyone, so nothing here may print bank data. Secrets stay hidden; only this repository's
+# own workflows can use them (there is no pull_request trigger).
 #
-# If FCB still asks for a code from the cloud, change runs-on to a self-hosted runner on a small
+# If FCB ever asks for a code from the cloud, change runs-on to a self-hosted runner on a small
 # always-on VM and register that VM's browser once; nothing else in the tool changes.
 
 name: Positive Pay screenshot - FCB
@@ -29,19 +29,38 @@ on:
         description: Last 4 digits of the account(s), comma separated
         required: true
         default: "9086"
-
-# One bank session at a time for this user; a second alert waits instead of logging in on top.
-concurrency:
-  group: positive-pay-fcb
-  cancel-in-progress: false
+      dry:
+        description: Rehearsal - log in and take the picture, but post NOTHING to the group (only a private note to the tool owner)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
-  capture:
+  # Fast and without secrets: is this alert for one of our accounts? Alerts for other accounts end
+  # here, so a burst of emails cannot crowd a wanted run out of the capture queue below.
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 3
+    outputs:
+      wanted: ${{ steps.check.outputs.wanted }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: node src/check.mjs --bank FCB
+
+  capture:
+    needs: check
+    if: needs.check.outputs.wanted == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    # One bank session at a time for this user. GitHub keeps one run going and one waiting; a third
+    # wanted run arriving in the same minute replaces the waiting one, which is fine: it would have
+    # taken the same picture.
+    concurrency:
+      group: positive-pay-fcb-capture
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,6 +69,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Capture and hand over to Teams flow
+        timeout-minutes: 8
         run: xvfb-run -a node src/run.mjs --bank FCB
         env:
           PPBOT_DATA: ${{ runner.temp }}/ppbot
@@ -58,5 +78,10 @@ jobs:
           PPBOT_FCB_PASSWORD: ${{ secrets.FCB_PASSWORD }}
           PPBOT_FCB_STATE: ${{ secrets.FCB_BROWSER_STATE }}
           PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
-      # No failure screenshot is uploaded: this repository is public, so run artifacts (and these
-      # logs) can be seen by anyone. The reason for a failure is sent to the tool owner in Teams.
+      # No failure screenshot is uploaded: run artifacts of a public repository can be seen by anyone.
+      - name: Tell the tool owner if the run stopped before it could report
+        if: failure() || cancelled()
+        run: node src/last-resort.mjs --bank FCB
+        env:
+          PPBOT_DATA: ${{ runner.temp }}/ppbot
+          PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}

@@ -1,3 +1,8 @@
 node_modules/
 .data/
 *.cred
+*.state.json
+*.png
+out/
+diagnostics/
+discover/

@@ -3,6 +3,7 @@
 
 param([string]$Dir = (Join-Path $env:LOCALAPPDATA 'PositivePayBot'))
 
+$ErrorActionPreference = 'Stop'
 $file = Join-Path $Dir 'teams-webhook.cred'
 
 if (-not (Test-Path $file)) {
@@ -17,11 +18,19 @@ if (-not (Test-Path $file)) {
     }
 }
 
-if (-not (Test-Path $file)) { Write-Host 'No saved Teams flow address on this PC.'; return }
+if (-not (Test-Path $file)) { Write-Host 'No saved Teams flow address on this PC. Nothing was copied.'; return }
 
-$secure = (Get-Content -LiteralPath $file -Raw).Trim() | ConvertTo-SecureString
-$ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-try { Set-Clipboard -Value ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)) }
-finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+try {
+    $secure = (Get-Content -LiteralPath $file -Raw).Trim() | ConvertTo-SecureString
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { Set-Clipboard -Value ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+}
+catch {
+    # Do not leave the previous clipboard content looking like the answer.
+    Set-Clipboard -Value ' '
+    Write-Host 'The saved address could not be read by this Windows user. NOTHING was copied (the clipboard was cleared).'
+    return
+}
 
-Write-Host 'Copied. Paste it as the GitHub secret TEAMS_WEBHOOK_URL, then copy something else to clear the clipboard.'
+Write-Host 'Copied. Paste it as the GitHub secret TEAMS_WEBHOOK_URL, then copy something else. If clipboard history (Win+V) is on, clear it there too.'

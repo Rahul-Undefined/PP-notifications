@@ -1,43 +1,99 @@
 // Hands the result to the "post to Teams" flow (a Teams-webhook flow in Power Automate, separate from
 // the alert flows). The bot itself holds no Microsoft login: it only knows this one webhook address.
 //
-// Body sent:  { bank, status, title, routeKey, message, receivedAt, shots: [{ last4, client, imageBase64 }] }
-// The flow "Positive Pay Screenshot - Post to Teams (Pilot)" prints title and the first shot's image
-// and tags the owner it finds for routeKey in the PositivePayRouting list.
-// A skipped run posts nothing. A failed run posts status + message so the flow can tell the tool
-// owner only (never the client owners or seniors).
+// Body sent:  { bank, status, title, routeKey, message, receivedAt, shots: [{ last4, imageBase64 }] }
+//   status "ok"  -> the flow looks up routeKey in the PositivePayRouting list, posts the first shot
+//                   into the Positive Pay group and tags that row's owner. Names of clients and
+//                   people come from that list, never from this (public) repository.
+//   anything else -> shots is empty and routeKey is "", so the flow posts nothing to the group and
+//                   sends title + message to the tool owner only.
+// A skipped run posts nothing at all.
 
-import { readFileSync } from 'node:fs';
-import { log, teamsWebhook } from './common.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { dataDir, ensureDir, log, teamsWebhook } from './common.mjs';
 
-/** One English line for the Teams message, e.g. "FCB - Proton Fusion LLC (account ending 9086) - items needing a decision as of Dec 4, 2026, 9:33 AM ET". */
-export function titleFor(result, now = new Date()) {
-  const when = now.toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
-  const shot = result.shots?.[0];
-  if (result.status !== 'ok' || !shot) return `${result.bank} - screenshot could not be taken (${result.status}) at ${when} ET`;
-  const ends = shot.last4.split('+');
-  return `${result.bank} - ${shot.client || 'account'} (account${ends.length > 1 ? 's' : ''} ending ${ends.join(', ')}) - items needing a decision as of ${when} ET`;
+const inCloud = () => !!process.env.GITHUB_ACTIONS;
+
+/** Left behind once this run has said its piece, so the last-resort step knows not to speak again. */
+export const reportedMarker = () => path.join(dataDir, 'reported');
+function markReported() {
+  writeFileSync(path.join(ensureDir(dataDir), 'reported'), new Date().toISOString());
 }
 
-export async function deliver(result) {
-  if (result.status === 'skipped') return;
-  const url = process.env.PPBOT_NO_POST ? '' : teamsWebhook();
-  if (!url) {
-    log('Not posting to Teams: runs on a PC only post when PPBOT_POST=1 is set. Result stays local.');
-    return;
+/** One English line that says exactly what the picture covers. */
+export function titleFor(result, now = new Date()) {
+  const when = `${now.toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' })} ET`;
+  const shot = result.shots?.[0];
+  if (result.status !== 'ok' || !shot) return `${result.bank} - screenshot not posted (${result.status}) at ${when}`;
+  const ends = shot.last4.split('+');
+  const alert = `alert for account${ends.length > 1 ? 's' : ''} ending ${ends.join(', ')}`;
+  const shows =
+    result.count === null || result.count === undefined
+      ? 'portal view of items needing a decision'
+      : result.count === 0
+        ? 'portal shows no items needing a decision'
+        : `portal shows ${result.count} item${result.count === 1 ? '' : 's'} needing a decision`;
+  return `${result.bank} - ${alert} - ${shows} (all accounts of this login) as of ${when}`;
+}
+
+/** POSTs to the flow. Error texts are fixed on purpose: they must never carry the address. */
+export async function post(url, body) {
+  let host = '';
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'https:') host = u.hostname;
+  } catch {
+    /* handled below */
   }
-  const body = {
-    bank: result.bank,
-    status: result.status,
-    title: titleFor(result),
-    // Key of the row in the PositivePayRouting list (BANK-last4). The flow looks up the owner there
-    // and tags that person; no names or addresses are kept in this (public) repository.
-    routeKey: result.status === 'ok' && result.shots?.[0] ? `${result.bank}-${result.shots[0].last4.split('+')[0]}` : '',
-    message: result.message || '',
-    receivedAt: result.receivedAt || '',
-    shots: (result.shots || []).map((s) => ({ last4: s.last4, client: s.client, imageBase64: readFileSync(s.file).toString('base64') })),
-  };
-  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  if (!res.ok) throw new Error(`Teams flow did not accept the result (HTTP ${res.status}).`);
-  log(`handed ${body.shots.length} screenshot(s) to the Teams flow`);
+  if (!/\.(powerplatform\.com|logic\.azure\.com)$/.test(host)) {
+    throw new Error('The Teams flow address does not look like a Power Automate address; nothing was sent.');
+  }
+  for (let attempt = 1; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+    } catch (err) {
+      // No retry after a timeout: the flow may have started, and a second post would duplicate it.
+      if (err?.name === 'TimeoutError' || attempt >= 3) throw new Error('The Teams flow could not be reached.');
+      await new Promise((r) => setTimeout(r, attempt * 3000));
+      continue;
+    }
+    if (res.ok) return;
+    const retry = res.status === 429 || res.status >= 500;
+    if (!retry || attempt >= 3) throw new Error(`The Teams flow did not accept the result (HTTP ${res.status}).`);
+    await new Promise((r) => setTimeout(r, attempt * 3000));
+  }
+}
+
+/**
+ * @param result    what capture() returned, plus bank and receivedAt
+ * @param rehearsal true = prove the run works without anything reaching the group: in the cloud the
+ *                  tool owner gets a private note, on a PC nothing is sent.
+ */
+export async function deliver(result, { rehearsal = false } = {}) {
+  if (result.status === 'skipped') return markReported();
+  if (rehearsal && !inCloud()) return log('Rehearsal on a PC: nothing sent to Teams.');
+
+  const url = teamsWebhook(); // cloud: the secret; PC: only when PPBOT_POST=1 was set on purpose
+  if (!url) {
+    if (inCloud()) throw new Error('The TEAMS_WEBHOOK_URL secret is missing, so the result could not be handed over.');
+    return log('Not posting to Teams: runs on a PC only post when PPBOT_POST=1 is set. Result stays local.');
+  }
+
+  const ok = result.status === 'ok' && result.shots?.length > 0;
+  const base = { bank: result.bank, receivedAt: result.receivedAt || '' };
+  const body = rehearsal
+    ? { ...base, status: 'rehearsal', title: `REHEARSAL, nothing was posted to the group - ${titleFor(result)}`, routeKey: '', message: ok ? `The run worked: ${result.shots.length} picture(s) taken.` : result.message || '', shots: [] }
+    : {
+        ...base,
+        status: result.status,
+        title: titleFor(result),
+        routeKey: ok ? `${result.bank}-${result.shots[0].last4.split('+')[0]}` : '',
+        message: [result.message, result.logoutFailed ? 'Log off could not be confirmed.' : ''].filter(Boolean).join(' '),
+        shots: ok ? result.shots.map((s) => ({ last4: s.last4, imageBase64: readFileSync(s.file).toString('base64') })) : [],
+      };
+  await post(url, body);
+  markReported();
+  log(ok && !rehearsal ? `handed ${body.shots.length} screenshot(s) to the Teams flow` : 'reported to the tool owner through the Teams flow');
 }

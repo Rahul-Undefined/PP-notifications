@@ -1,11 +1,11 @@
 {
-  "_note": "FCB Digital Banking (Q2 platform). Login fields, left menu and Log Off were read from the live portal on 4 Dec 2026. The Positive Pay page itself is an embedded frame from another host (title 'PositivePay-Main'); its structure comes from the registration visit notes of 4 Dec 2026 (seen with zero exceptions only). On a fresh load the Status box already says 'Decision Needed', so the bot does not change it: it checks the value and stops if it is anything else. The picture is the whole Exceptions tab (filters, list on the left, details on the right, totals bar). The bot only uses what is listed here: it never touches Submit Decisions, Add Check, Submit Issued Check File, Launch Advanced Options or Payments & Transfers. Step types: goto, click, fill, select, waitFor, expectValue, pause. Step options: frame, unlessVisible.",
+  "_note": "FCB Digital Banking (Q2 platform). Login fields, left menu and Log Off were read from the live portal on 4 Dec 2026. The Positive Pay page itself is an embedded frame from another host (title 'PositivePay-Main'); its structure comes from the registration visit of 4 Dec 2026 and has been seen with zero exceptions only. On a fresh load the Status box already says 'Decision Needed', so the bot does not change it: it checks the value and stops if it is anything else. The picture is the whole Exceptions tab for ALL accounts of this login (filters, list on the left, details on the right, totals bar). The bot only uses what is listed here: it never touches Submit Decisions, Add Check, Submit Issued Check File, Launch Advanced Options or Payments & Transfers. Step types: goto, click, fill, select, waitFor, expectValue, waitStable, pause. Step options: frame, unlessVisible.",
   "bank": "FCB",
   "accounts": {
-    "_note": "An alert for one of these accounts starts a capture (pilot = Proton Fusion LLC).",
-    "7110": "Proton Fusion LLC",
-    "9086": "Proton Fusion LLC",
-    "6021": "SWFP Investments LLC"
+    "_note": "Last four digits. An alert for one of these starts a capture. Client and owner names are NOT kept here (this repository is public): the Teams flow reads them from the PositivePayRouting list, key FCB-<last4>.",
+    "7110": true,
+    "9086": true,
+    "6021": true
   },
   "perAccount": false,
   "loginUrl": "https://digitalbanking.firstcitizens.com/FCBTCOnline/uux.aspx#/login",
@@ -19,18 +19,24 @@
     "text=/secure access code|verification code|one[- ]time (pass)?code|security code/i",
     "text=/register (this )?device/i",
     "text=/captcha|are you a robot|unusual activity/i",
-    "text=/password (has )?expired|change your password|account (is )?locked/i"
+    "text=/password (has )?expired|change your password|account (is )?locked|locked out/i",
+    "text=/(invalid|incorrect) (login|user|password|credentials)|(login|password) (is |was )?(invalid|incorrect)|unable to (log|sign) you in/i"
   ],
   "steps": [
     { "type": "click", "selector": "a[test-id='menu-item-commercial']", "unlessVisible": "a[test-id='menu-item-commercial'][aria-expanded='true']" },
     { "type": "click", "selector": "a[test-id='menu-item-PositivePayIntegrated_SDK']" },
     { "type": "waitFor", "frame": "iframe[title='PositivePay-Main']", "selector": "div.exception-details" },
-    { "type": "expectValue", "frame": "iframe[title='PositivePay-Main']", "selector": "q2-select[test-id='selExceptionFilter'] input.input-field", "value": "Decision Needed" },
-    { "type": "pause", "ms": 4000 }
+    { "type": "expectValue", "frame": "iframe[title='PositivePay-Main']", "selector": "q2-select[test-id='selExceptionFilter'] input.input-field", "value": "Decision Needed" }
   ],
+  "loaded": {
+    "_note": "Positive proof the data is on screen: the tab's own totals line. If the alert email reports exceptions but this stays at 0, no picture is posted.",
+    "frame": "iframe[title='PositivePay-Main']",
+    "selector": "div.exceptions-container",
+    "countPattern": "Total Exceptions\\s*\\((\\d+)\\)",
+    "waitForItemsMs": 20000
+  },
   "screenshot": { "frame": "iframe[title='PositivePay-Main']", "selector": "div.exceptions-container" },
   "logoutSteps": [
-    { "type": "click", "selector": "a[test-id='menu-item-logoff']" },
-    { "type": "pause", "ms": 4000 }
+    { "type": "click", "selector": "a[test-id='menu-item-logoff']" }
   ]
 }

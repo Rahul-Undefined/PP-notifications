@@ -1,13 +1,19 @@
-// Capture engine: one login with the saved view-only user, walk the fixed steps from the bank file
-// for each alerted account, take a screenshot, log out. It only ever clicks/fills what the bank file
-// lists, and it stops (instead of guessing) when the portal shows anything unexpected such as an
-// OTP or captcha page.
+// Capture engine: one login with the saved view-only user, walk the fixed steps from the bank file,
+// take the picture, log off. It only ever clicks/fills what the bank file lists, and it stops
+// (instead of guessing) when the portal shows anything unexpected such as an OTP or captcha page.
+//
+// The picture goes to a group that includes directors, so the engine must be able to say WHY the
+// picture is right: the page reported its own total (a positive "loaded" signal), the total agrees
+// with the alert email, and the content had stopped changing.
 
 import { chromium } from 'playwright-core';
 import path from 'node:path';
 import { dataDir, ensureDir, loadConfig, loadBank, loadCreds, loadState, findTodos, last4, stamp, log } from './common.mjs';
 
+/** The portal asked for something only a person may answer (one-time code, captcha, new password). */
 export class NeedsHuman extends Error {}
+/** The portal and the alert email disagree, so a picture would mislead. */
+export class Mismatch extends Error {}
 
 function fillTemplate(text, vars, creds) {
   return String(text).replace(/\{(cred\.)?(\w+)\}/g, (whole, isCred, key) => {
@@ -23,6 +29,23 @@ function fillTemplate(text, vars, creds) {
 /** Locator for a selector, inside an iframe when the step/shot names one with "frame". */
 function locate(page, selector, frame) {
   return (frame ? page.frameLocator(frame) : page).locator(selector).first();
+}
+
+const squash = (text) => String(text).replace(/\s+/g, ' ').trim();
+
+/** Resolves once the element's text has been identical for `reads` looks in a row. */
+async function untilStable(page, locator, timeout, { reads = 3, everyMs = 1500 } = {}) {
+  const deadline = Date.now() + timeout;
+  let last = null;
+  let same = 0;
+  for (;;) {
+    const now = squash(await locator.innerText({ timeout }));
+    same = now === last ? same + 1 : 1;
+    last = now;
+    if (same >= reads) return now;
+    if (Date.now() > deadline) throw new Error('the page content kept changing');
+    await page.waitForTimeout(everyMs);
+  }
 }
 
 /**
@@ -46,8 +69,9 @@ export async function runSteps(page, steps, vars, creds, timeout) {
         const deadline = Date.now() + timeout;
         let got = '';
         while ((got = (await target().inputValue({ timeout })).trim()) !== step.value && Date.now() < deadline) await page.waitForTimeout(500);
-        if (got !== step.value) throw new Error(`expected "${step.value}" but the field shows "${got}"`);
+        if (got !== step.value) throw new Error(`expected "${step.value}" but the field shows something else`);
       }
+      else if (step.type === 'waitStable') await untilStable(page, target(), timeout, { reads: step.reads, everyMs: step.everyMs });
       else if (step.type === 'pause') await page.waitForTimeout(step.ms ?? 1000);
       else throw new Error(`Unknown step type "${step.type}"`);
     } catch (err) {
@@ -65,11 +89,45 @@ async function anyVisible(page, selectors) {
   return null;
 }
 
-async function login(page, bank, creds, timeout) {
+/** The number the page itself reports (e.g. "Total Exceptions (2)"), or null while it is not there. */
+async function readCount(page, loaded) {
+  const text = await locate(page, loaded.selector, loaded.frame).innerText({ timeout: 5000 }).catch(() => '');
+  const found = new RegExp(loaded.countPattern, 'i').exec(squash(text));
+  return found ? Number(found[1]) : null;
+}
+
+/**
+ * Positive proof that the data is on screen, then a cross-check with the alert email.
+ * @returns the count shown by the portal
+ */
+async function waitLoaded(page, loaded, expectAtLeast, timeout) {
+  const deadline = Date.now() + timeout;
+  let count;
+  while ((count = await readCount(page, loaded)) === null) {
+    if (Date.now() > deadline) throw new Error('the totals line never appeared, so the page may not have finished loading');
+    await page.waitForTimeout(500);
+  }
+  if (expectAtLeast > 0 && count === 0) {
+    // The email says there are items but the page shows none: most likely still loading. Give it time.
+    const until = Date.now() + (loaded.waitForItemsMs ?? 20000);
+    while (count === 0 && Date.now() < until) {
+      await page.waitForTimeout(1000);
+      count = (await readCount(page, loaded)) ?? 0;
+    }
+    if (count === 0) {
+      throw new Mismatch(`The alert email reports ${expectAtLeast} exception(s) but the portal showed none after waiting. No picture was posted; please check the portal by hand.`);
+    }
+  }
+  await untilStable(page, locate(page, loaded.selector, loaded.frame), timeout);
+  return (await readCount(page, loaded)) ?? count;
+}
+
+async function login(page, bank, creds, timeout, onSubmitted) {
   await page.goto(bank.loginUrl, { timeout });
   const isIn = () => page.locator(bank.loggedInSelector).first().isVisible().catch(() => false);
   if (await isIn()) return;
   await runSteps(page, bank.loginSteps, {}, creds, timeout);
+  onSubmitted();
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     if (await isIn()) return;
@@ -80,11 +138,35 @@ async function login(page, bank, creds, timeout) {
   throw new NeedsHuman('Login did not reach the home page in time.');
 }
 
+/** Logs off and confirms it. Throws when the session cannot be seen to have ended. */
+async function logout(page, bank, graceMs = 0) {
+  const link = page.locator(bank.loggedInSelector).first();
+  // After a login that timed out the home page may still be on its way: look for it briefly.
+  if (graceMs) await link.waitFor({ state: 'visible', timeout: graceMs }).catch(() => {});
+  if (!(await link.isVisible().catch(() => false))) return; // never got in: nothing to log off
+  await runSteps(page, bank.logoutSteps || [], {}, null, 10000);
+  await link.waitFor({ state: 'hidden', timeout: 10000 });
+}
+
+// If the run is cancelled (GitHub sends SIGINT, then SIGTERM) still try to leave the bank cleanly.
+let active = null;
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, async () => {
+    try {
+      if (active) await logout(active.page, active.bank);
+    } catch {
+      /* nothing more can be done here */
+    }
+    process.exit(130);
+  });
+}
+
 /**
- * @param {{bank: string, accounts: string[]}} job  accounts = account ids or last-4s from the alert email
- * @returns {{status: 'ok'|'skipped'|'needs-human'|'error', shots: {last4:string, client:string, file:string}[], message?: string, diagnostic?: string}}
+ * @param {{bank: string, accounts: string[], expectAtLeast?: number}} job
+ *   accounts = account ids or last-4s from the alert; expectAtLeast = exception count the email reported
+ * @returns {{status: 'ok'|'skipped'|'needs-human'|'mismatch'|'error', shots: {last4:string, file:string}[], count?: number|null, message?: string, logoutFailed?: boolean}}
  */
-export async function capture({ bank: bankName, accounts }) {
+export async function capture({ bank: bankName, accounts, expectAtLeast = 0 }) {
   const cfg = loadConfig();
   const bank = loadBank(bankName);
   const todos = findTodos(bank);
@@ -97,6 +179,8 @@ export async function capture({ bank: bankName, accounts }) {
   const outDir = ensureDir(path.join(dataDir, 'out'));
   const timeout = cfg.stepTimeoutMs;
   const shots = [];
+  let count = null;
+  let result;
 
   // Cloud run: fresh browser + the saved registered-device state. PC: the bot's own profile, which
   // was registered in place by register.mjs.
@@ -107,32 +191,44 @@ export async function capture({ bank: bankName, accounts }) {
     ? await browser.newContext({ storageState: state, viewport: cfg.viewport })
     : await chromium.launchPersistentContext(ensureDir(path.join(dataDir, `profile-${bankName.toLowerCase()}`)), { ...launch, viewport: cfg.viewport });
   const page = context.pages()[0] || (await context.newPage());
+  let submitted = false; // credentials were sent, so a bank session may exist
   let loggedIn = false;
   try {
-    await login(page, bank, creds, timeout);
+    await login(page, bank, creds, timeout, () => { submitted = true; active = { page, bank }; });
     loggedIn = true;
+    active = { page, bank };
     // perAccount:false = the portal shows every account's exceptions on one page, so one picture per run.
     const rounds = bank.perAccount === false ? [wanted.join('+')] : wanted;
     for (const acct of rounds) {
-      const client = [...new Set(acct.split('+').map((a) => bank.accounts?.[a] || ''))].filter(Boolean).join(', ');
-      const vars = { account: acct, last4: acct, client };
+      const vars = { account: acct, last4: acct };
       await runSteps(page, bank.steps, vars, null, timeout);
+      if (bank.loaded) count = await waitLoaded(page, bank.loaded, expectAtLeast, timeout);
       const file = path.join(outDir, `${bankName}-${acct}-${stamp()}.png`);
       if (bank.screenshot?.selector) await locate(page, fillTemplate(bank.screenshot.selector, vars, null), bank.screenshot.frame).screenshot({ path: file });
       else await page.screenshot({ path: file, fullPage: bank.screenshot?.fullPage !== false });
-      shots.push({ last4: acct, client, file });
-      log('captured', bankName, acct);
+      shots.push({ last4: acct, file });
     }
-    return { status: 'ok', shots };
+    result = { status: 'ok', shots, count };
   } catch (err) {
     const diagnostic = path.join(ensureDir(path.join(dataDir, 'diagnostics')), `${bankName}-${stamp()}.png`);
     await page.screenshot({ path: diagnostic }).catch(() => {});
-    return { status: err instanceof NeedsHuman ? 'needs-human' : 'error', shots, message: err.message, diagnostic };
+    const status = err instanceof NeedsHuman ? 'needs-human' : err instanceof Mismatch ? 'mismatch' : 'error';
+    result = { status, shots: [], count, message: err.message, diagnostic };
   } finally {
-    if (loggedIn) await runSteps(page, bank.logoutSteps || [], {}, null, 10000).catch((e) => log('logout failed:', e.message));
-    await context.close();
-    await browser?.close();
+    if (submitted) {
+      try {
+        await logout(page, bank, loggedIn ? 0 : 5000);
+      } catch {
+        result = { ...result, logoutFailed: true };
+        log('Log off could not be confirmed.');
+      }
+    }
+    active = null;
+    // A failure while closing must not replace a good result.
+    await context.close().catch(() => {});
+    await browser?.close().catch(() => {});
   }
+  return result;
 }
 
 /** Proves Node + Playwright + the installed browser work on this host. Touches no bank and no saved login. */
@@ -148,5 +244,5 @@ export async function selftest() {
   } finally {
     await browser.close();
   }
-  return { status: 'ok', shots: [{ last4: '', client: 'selftest', file }] };
+  return { status: 'ok', shots: [{ last4: '', file }] };
 }
