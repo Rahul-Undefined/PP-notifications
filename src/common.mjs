@@ -99,16 +99,27 @@ export function teamsWebhook() {
 export const statePath = (bank) => path.join(dataDir, `${bank.toLowerCase()}.state.json`);
 
 /**
- * Registered-device state for cloud runs: PPBOT_<BANK>_STATE holds the saved state file, base64.
- * On a PC this is not used; the bot's own browser profile already holds the registration.
+ * Registered-device state. Cloud: PPBOT_<BANK>_STATE holds the saved state file, base64.
+ * PC: the state file written by register.mjs.
  */
 export function loadState(bank) {
   const b64 = process.env[`PPBOT_${bank.toUpperCase()}_STATE`];
-  if (!b64) return null;
+  if (b64) {
+    try {
+      return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+    } catch {
+      throw new Error(`PPBOT_${bank.toUpperCase()}_STATE is not valid (expected the base64 text copied by register-device.ps1).`);
+    }
+  }
+  // PC: the same saved state in a clean browser, exactly like the cloud. The registration profile
+  // itself is NOT used for captures: the browser's password manager saved the login there, its
+  // autofill ran before the bot typed, and the password ended up in the field twice (5 Dec 2026).
+  const file = statePath(bank);
+  if (!existsSync(file)) return null;
   try {
-    return JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+    return JSON.parse(readFileSync(file, 'utf8'));
   } catch {
-    throw new Error(`PPBOT_${bank.toUpperCase()}_STATE is not valid (expected the base64 text copied by register-device.ps1).`);
+    throw new Error(`The saved device state for ${bank} cannot be read. Run register-device.ps1 again.`);
   }
 }
 

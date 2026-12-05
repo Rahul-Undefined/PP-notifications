@@ -61,7 +61,20 @@ export async function runSteps(page, steps, vars, creds, timeout) {
       if (step.unlessVisible && (await locate(page, fillTemplate(step.unlessVisible, vars, null), step.frame).isVisible().catch(() => false))) continue;
       if (step.type === 'goto') await page.goto(fillTemplate(step.url, vars, null), { timeout });
       else if (step.type === 'click') await target().click({ timeout });
-      else if (step.type === 'fill') await target().fill(fillTemplate(step.value, vars, creds), { timeout });
+      else if (step.type === 'fill') {
+        // Read the field back before going on. A browser's own autofill can run before or after
+        // the bot types and leave something else in the field (seen: the password twice). A wrong
+        // value must never be submitted: at a bank each wrong password counts towards a lock-out.
+        const value = fillTemplate(step.value, vars, creds);
+        let kept = false;
+        for (let attempt = 0; attempt < 3 && !kept; attempt++) {
+          await target().fill('', { timeout });
+          await target().fill(value, { timeout });
+          await page.waitForTimeout(300);
+          kept = (await target().inputValue({ timeout })) === value;
+        }
+        if (!kept) throw new Error('the field did not keep the typed value');
+      }
       else if (step.type === 'select') await target().selectOption(fillTemplate(step.value, vars, null), { timeout });
       else if (step.type === 'waitFor') await target().waitFor({ state: 'visible', timeout });
       else if (step.type === 'expectValue') {
@@ -77,7 +90,7 @@ export async function runSteps(page, steps, vars, creds, timeout) {
     } catch (err) {
       // Only the first line of the browser error: later lines can echo the typed value.
       const reason = String(err.message).split('\n')[0].replace(/^locator\.\w+: /, '');
-      throw new Error(`Step ${i + 1} failed (${what}): ${step.type === 'fill' ? 'could not fill the field' : reason}`);
+      throw new Error(`Step ${i + 1} failed (${what}): ${step.type === 'fill' ? 'could not fill the field correctly, so nothing was submitted' : reason}`);
     }
   }
 }
