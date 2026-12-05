@@ -133,7 +133,12 @@ async function waitLoaded(page, loaded, expectAtLeast, timeout) {
       await page.waitForTimeout(1000);
       count = (await readCount(page, loaded)) ?? 0;
     }
-    if (count === 0) {
+    // Temporary test switch: "allowEmptyUntil" in the bank file lets the picture through until that
+    // moment, so the chain can be tried on a day with nothing pending. It expires by itself.
+    const overrideUntil = loaded.allowEmptyUntil ? Date.parse(loaded.allowEmptyUntil) : 0;
+    if (count === 0 && overrideUntil > Date.now()) {
+      log('Test override active: taking the picture although the email reports exceptions and the portal shows none.');
+    } else if (count === 0) {
       throw new Mismatch(`The alert email reports ${expectAtLeast} exception(s) but the portal showed none after waiting. No picture was posted; please check the portal by hand.`);
     }
   }
