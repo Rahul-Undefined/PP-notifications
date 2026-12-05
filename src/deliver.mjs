@@ -1,8 +1,9 @@
 // Hands the result to the "post to Teams" flow (a Teams-webhook flow in Power Automate, separate from
 // the alert flows). The bot itself holds no Microsoft login: it only knows this one webhook address.
 //
-// Body sent:  { bank, status, title, message, receivedAt, shots: [{ last4, client, imageBase64 }] }
-// The flow "Positive Pay Screenshot - Post to Teams (Pilot)" prints title and the first shot's image.
+// Body sent:  { bank, status, title, routeKey, message, receivedAt, shots: [{ last4, client, imageBase64 }] }
+// The flow "Positive Pay Screenshot - Post to Teams (Pilot)" prints title and the first shot's image
+// and tags the owner it finds for routeKey in the PositivePayRouting list.
 // A skipped run posts nothing. A failed run posts status + message so the flow can tell the tool
 // owner only (never the client owners or seniors).
 
@@ -22,13 +23,16 @@ export async function deliver(result) {
   if (result.status === 'skipped') return;
   const url = process.env.PPBOT_NO_POST ? '' : teamsWebhook();
   if (!url) {
-    log('No Teams flow address configured (or PPBOT_NO_POST set): result stays local, nothing posted.');
+    log('Not posting to Teams: runs on a PC only post when PPBOT_POST=1 is set. Result stays local.');
     return;
   }
   const body = {
     bank: result.bank,
     status: result.status,
     title: titleFor(result),
+    // Key of the row in the PositivePayRouting list (BANK-last4). The flow looks up the owner there
+    // and tags that person; no names or addresses are kept in this (public) repository.
+    routeKey: result.status === 'ok' && result.shots?.[0] ? `${result.bank}-${result.shots[0].last4.split('+')[0]}` : '',
     message: result.message || '',
     receivedAt: result.receivedAt || '',
     shots: (result.shots || []).map((s) => ({ last4: s.last4, client: s.client, imageBase64: readFileSync(s.file).toString('base64') })),

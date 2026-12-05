@@ -76,10 +76,13 @@ function readProtected(file) {
 
 /**
  * Address of the "post to Teams" flow. Treat it as a secret: whoever has it can start that flow.
- * Cloud: PPBOT_TEAMS_WEBHOOK. PC: teams-webhook.cred in the data folder (DPAPI), if present.
+ * Cloud: PPBOT_TEAMS_WEBHOOK. PC: teams-webhook.cred in the data folder (DPAPI), and only when
+ * PPBOT_POST=1 is set on purpose: the flow posts into the real Positive Pay group and tags the
+ * account owner, so a test run on a PC must never post by accident.
  */
 export function teamsWebhook() {
   if (process.env.PPBOT_TEAMS_WEBHOOK) return process.env.PPBOT_TEAMS_WEBHOOK;
+  if (process.env.PPBOT_POST !== '1') return '';
   const file = path.join(dataDir, 'teams-webhook.cred');
   if (process.platform !== 'win32' || !existsSync(file)) return '';
   try {
