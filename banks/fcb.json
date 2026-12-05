@@ -34,8 +34,7 @@
     "selector": "div.exceptions-container",
     "countPattern": "Total Exceptions\\s*\\((\\d+)\\)",
     "decidedPattern": "Total Decisioned\\s*\\((\\d+)\\)",
-    "waitForItemsMs": 20000,
-    "allowEmptyUntil": "2026-12-05T10:58:26Z"
+    "waitForItemsMs": 20000
   },
   "screenshot": { "frame": "iframe[title='PositivePay-Main']", "selector": "div.exceptions-container" },
   "logoutSteps": [
