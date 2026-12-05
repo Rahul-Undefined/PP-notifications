@@ -11,7 +11,9 @@
 #                      not ask this fresh cloud browser for a one-time code
 #   TEAMS_WEBHOOK_URL  HTTP URL of the flow "Positive Pay Screenshot - Post to Teams (Pilot)"
 #
-# Keep this repository PRIVATE: run logs and failure screenshots of a public repository are public.
+# This repository is public by the owner's choice (5 Dec 2026): the code and the run logs can be read
+# by anyone, so nothing here may print bank data. Secrets stay hidden; only this repository's own
+# workflows can use them (there is no pull_request trigger).
 #
 # If FCB still asks for a code from the cloud, change runs-on to a self-hosted runner on a small
 # always-on VM and register that VM's browser once; nothing else in the tool changes.
@@ -56,11 +58,5 @@ jobs:
           PPBOT_FCB_PASSWORD: ${{ secrets.FCB_PASSWORD }}
           PPBOT_FCB_STATE: ${{ secrets.FCB_BROWSER_STATE }}
           PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
-      - name: Keep the failure screenshot for one day
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: diagnostics
-          path: ${{ runner.temp }}/ppbot/diagnostics
-          retention-days: 1
-          if-no-files-found: ignore
+      # No failure screenshot is uploaded: this repository is public, so run artifacts (and these
+      # logs) can be seen by anyone. The reason for a failure is sent to the tool owner in Teams.
