@@ -4,7 +4,8 @@
   "accounts": {
     "_note": "An alert for one of these accounts starts a capture (pilot = Proton Fusion LLC).",
     "7110": "Proton Fusion LLC",
-    "9086": "Proton Fusion LLC"
+    "9086": "Proton Fusion LLC",
+    "6021": "SWFP Investments LLC"
   },
   "perAccount": false,
   "loginUrl": "https://digitalbanking.firstcitizens.com/FCBTCOnline/uux.aspx#/login",
