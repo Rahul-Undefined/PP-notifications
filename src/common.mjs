@@ -50,23 +50,42 @@ export function loadCreds(bank) {
   if (!existsSync(file)) {
     throw new Error(`No saved login for ${bank}: set the PPBOT_${bank.toUpperCase()}_* secrets, or run set-credentials.ps1 on a PC.`);
   }
+  try {
+    return JSON.parse(readProtected(file));
+  } catch {
+    // No details on purpose: the underlying error text must never carry the login.
+    throw new Error(`The saved login for ${bank} could not be read on this PC/user. Run set-credentials.ps1 again.`);
+  }
+}
+
+/** Reads a DPAPI-protected text file (only the Windows user who wrote it, on that PC, can). */
+function readProtected(file) {
   // .Trim(): the file ends with a line break, which ConvertTo-SecureString rejects.
   const ps =
     "$ErrorActionPreference = 'Stop';" +
     '$s = (Get-Content -LiteralPath $env:PPBOT_CRED -Raw).Trim() | ConvertTo-SecureString;' +
     '$p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s);' +
     'try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }';
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+    env: { ...process.env, PPBOT_CRED: file },
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+}
+
+/**
+ * Address of the "post to Teams" flow. Treat it as a secret: whoever has it can start that flow.
+ * Cloud: PPBOT_TEAMS_WEBHOOK. PC: teams-webhook.cred in the data folder (DPAPI), if present.
+ */
+export function teamsWebhook() {
+  if (process.env.PPBOT_TEAMS_WEBHOOK) return process.env.PPBOT_TEAMS_WEBHOOK;
+  const file = path.join(dataDir, 'teams-webhook.cred');
+  if (process.platform !== 'win32' || !existsSync(file)) return '';
   try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
-      env: { ...process.env, PPBOT_CRED: file },
-      encoding: 'utf8',
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return JSON.parse(out);
+    return readProtected(file);
   } catch {
-    // No details on purpose: the underlying error text must never carry the login.
-    throw new Error(`The saved login for ${bank} could not be read on this PC/user. Run set-credentials.ps1 again.`);
+    return '';
   }
 }
 

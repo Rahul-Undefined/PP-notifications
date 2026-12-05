@@ -7,7 +7,7 @@
 // owner only (never the client owners or seniors).
 
 import { readFileSync } from 'node:fs';
-import { log } from './common.mjs';
+import { log, teamsWebhook } from './common.mjs';
 
 /** One English line for the Teams message, e.g. "FCB - Proton Fusion LLC (account ending 9086) - items needing a decision as of Dec 4, 2026, 9:33 AM ET". */
 export function titleFor(result, now = new Date()) {
@@ -20,9 +20,9 @@ export function titleFor(result, now = new Date()) {
 
 export async function deliver(result) {
   if (result.status === 'skipped') return;
-  const url = process.env.PPBOT_TEAMS_WEBHOOK;
+  const url = process.env.PPBOT_NO_POST ? '' : teamsWebhook();
   if (!url) {
-    log('PPBOT_TEAMS_WEBHOOK not set: result stays local, nothing posted.');
+    log('No Teams flow address configured (or PPBOT_NO_POST set): result stays local, nothing posted.');
     return;
   }
   const body = {
