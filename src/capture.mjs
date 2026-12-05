@@ -89,16 +89,22 @@ async function anyVisible(page, selectors) {
   return null;
 }
 
-/** The number the page itself reports (e.g. "Total Exceptions (2)"), or null while it is not there. */
-async function readCount(page, loaded) {
-  const text = await locate(page, loaded.selector, loaded.frame).innerText({ timeout: 5000 }).catch(() => '');
-  const found = new RegExp(loaded.countPattern, 'i').exec(squash(text));
-  return found ? Number(found[1]) : null;
+/**
+ * The numbers the page itself reports, e.g. "Total Exceptions (2) ... Total Decisioned (1)".
+ * total counts every exception of the day, INCLUDING those already decisioned (seen on the real
+ * portal, 5 Dec 2026); decided is null when the page does not show it.
+ */
+async function readCounts(page, loaded) {
+  const text = squash(await locate(page, loaded.selector, loaded.frame).innerText({ timeout: 5000 }).catch(() => ''));
+  const total = new RegExp(loaded.countPattern, 'i').exec(text);
+  const decided = loaded.decidedPattern ? new RegExp(loaded.decidedPattern, 'i').exec(text) : null;
+  return { total: total ? Number(total[1]) : null, decided: decided ? Number(decided[1]) : null };
 }
+const readCount = async (page, loaded) => (await readCounts(page, loaded)).total;
 
 /**
  * Positive proof that the data is on screen, then a cross-check with the alert email.
- * @returns the count shown by the portal
+ * @returns {{total: number, decided: number|null}} what the portal shows
  */
 async function waitLoaded(page, loaded, expectAtLeast, timeout) {
   const deadline = Date.now() + timeout;
@@ -119,7 +125,8 @@ async function waitLoaded(page, loaded, expectAtLeast, timeout) {
     }
   }
   await untilStable(page, locate(page, loaded.selector, loaded.frame), timeout);
-  return (await readCount(page, loaded)) ?? count;
+  const final = await readCounts(page, loaded);
+  return { total: final.total ?? count, decided: final.decided };
 }
 
 async function login(page, bank, creds, timeout, onSubmitted) {
@@ -164,7 +171,8 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 /**
  * @param {{bank: string, accounts: string[], expectAtLeast?: number}} job
  *   accounts = account ids or last-4s from the alert; expectAtLeast = exception count the email reported
- * @returns {{status: 'ok'|'skipped'|'needs-human'|'mismatch'|'error', shots: {last4:string, file:string}[], count?: number|null, message?: string, logoutFailed?: boolean}}
+ * @returns {{status: 'ok'|'skipped'|'needs-human'|'mismatch'|'error', shots: {last4:string, file:string}[], count?: number|null, decided?: number|null, message?: string, logoutFailed?: boolean}}
+ *   count = all exceptions the portal lists for the day; decided = how many already have a decision
  */
 export async function capture({ bank: bankName, accounts, expectAtLeast = 0 }) {
   const cfg = loadConfig();
@@ -179,7 +187,8 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0 }) {
   const outDir = ensureDir(path.join(dataDir, 'out'));
   const timeout = cfg.stepTimeoutMs;
   const shots = [];
-  let count = null;
+  let count = null; // every exception the portal lists for the day
+  let decided = null; // how many of those already have a decision
   let result;
 
   // Cloud run: fresh browser + the saved registered-device state. PC: the bot's own profile, which
@@ -202,13 +211,13 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0 }) {
     for (const acct of rounds) {
       const vars = { account: acct, last4: acct };
       await runSteps(page, bank.steps, vars, null, timeout);
-      if (bank.loaded) count = await waitLoaded(page, bank.loaded, expectAtLeast, timeout);
+      if (bank.loaded) ({ total: count, decided } = await waitLoaded(page, bank.loaded, expectAtLeast, timeout));
       const file = path.join(outDir, `${bankName}-${acct}-${stamp()}.png`);
       if (bank.screenshot?.selector) await locate(page, fillTemplate(bank.screenshot.selector, vars, null), bank.screenshot.frame).screenshot({ path: file });
       else await page.screenshot({ path: file, fullPage: bank.screenshot?.fullPage !== false });
       shots.push({ last4: acct, file });
     }
-    result = { status: 'ok', shots, count };
+    result = { status: 'ok', shots, count, decided };
   } catch (err) {
     const diagnostic = path.join(ensureDir(path.join(dataDir, 'diagnostics')), `${bankName}-${stamp()}.png`);
     await page.screenshot({ path: diagnostic }).catch(() => {});

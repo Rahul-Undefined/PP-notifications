@@ -29,10 +29,11 @@
     { "type": "expectValue", "frame": "iframe[title='PositivePay-Main']", "selector": "q2-select[test-id='selExceptionFilter'] input.input-field", "value": "Decision Needed" }
   ],
   "loaded": {
-    "_note": "Positive proof the data is on screen: the tab's own totals line. If the alert email reports exceptions but this stays at 0, no picture is posted.",
+    "_note": "Positive proof the data is on screen: the tab's own totals line. 'Total Exceptions' counts every exception of the day INCLUDING those already decisioned (seen 5 Dec 2026: 'Total Exceptions (1) ... Total Decisioned (1)' with an empty Decision Needed list), so still-pending = total - decisioned. If the alert email reports exceptions but the total stays at 0, no picture is posted.",
     "frame": "iframe[title='PositivePay-Main']",
     "selector": "div.exceptions-container",
     "countPattern": "Total Exceptions\\s*\\((\\d+)\\)",
+    "decidedPattern": "Total Decisioned\\s*\\((\\d+)\\)",
     "waitForItemsMs": 20000
   },
   "screenshot": { "frame": "iframe[title='PositivePay-Main']", "selector": "div.exceptions-container" },

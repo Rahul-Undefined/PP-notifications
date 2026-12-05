@@ -21,6 +21,20 @@ function markReported() {
   writeFileSync(path.join(ensureDir(dataDir), 'reported'), new Date().toISOString());
 }
 
+/**
+ * What the portal's own totals say. The portal's total includes exceptions that already have a
+ * decision, so "still needing a decision" is only claimed when both numbers were read.
+ */
+function showsFor({ count, decided }) {
+  const known = (n) => n !== null && n !== undefined;
+  if (!known(count)) return 'portal view of today\'s exceptions';
+  if (count === 0) return 'portal shows no exceptions';
+  const total = `portal shows ${count} exception${count === 1 ? '' : 's'}`;
+  if (!known(decided)) return total;
+  const pending = Math.max(0, count - decided);
+  return `${total}, ${pending === 0 ? 'none' : pending} still needing a decision`;
+}
+
 /** One English line that says exactly what the picture covers. */
 export function titleFor(result, now = new Date()) {
   const when = `${now.toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' })} ET`;
@@ -28,13 +42,7 @@ export function titleFor(result, now = new Date()) {
   if (result.status !== 'ok' || !shot) return `${result.bank} - screenshot not posted (${result.status}) at ${when}`;
   const ends = shot.last4.split('+');
   const alert = `alert for account${ends.length > 1 ? 's' : ''} ending ${ends.join(', ')}`;
-  const shows =
-    result.count === null || result.count === undefined
-      ? 'portal view of items needing a decision'
-      : result.count === 0
-        ? 'portal shows no items needing a decision'
-        : `portal shows ${result.count} item${result.count === 1 ? '' : 's'} needing a decision`;
-  return `${result.bank} - ${alert} - ${shows} (all accounts of this login) as of ${when}`;
+  return `${result.bank} - ${alert} - ${showsFor(result)} (all accounts of this login) as of ${when}`;
 }
 
 /** POSTs to the flow. Error texts are fixed on purpose: they must never carry the address. */
