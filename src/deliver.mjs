@@ -35,6 +35,34 @@ function showsFor({ count, decided }) {
   return `${total}, ${pending === 0 ? 'none' : pending} still needing a decision`;
 }
 
+/**
+ * Text read from the bank page, made safe to drop into the Teams message. The flow pastes the title
+ * into HTML that itself sits inside a JSON string, so besides the HTML characters a double quote or
+ * a backslash must not get through as such.
+ */
+export const safe = (text) =>
+  String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/\\/g, '&#92;')
+    .trim();
+
+/** One line per pending item: "1. $66,053.85 - Bill.com - Payables (Unauthorized ACH Transaction, account ending 9086)". */
+export function itemLines(result) {
+  const items = result.items || [];
+  const lines = items.map((it, i) => {
+    const about = [it.type, it.account && `account ending ${it.account}`].filter(Boolean).join(', ');
+    return `${i + 1}. ${safe(it.amount) || 'amount not shown'} - ${safe(it.description) || 'no description shown'}${about ? ` (${safe(about)})` : ''}`;
+  });
+  const more = (result.itemsTotal || 0) - items.length;
+  if (more > 0) lines.push(`... and ${more} more (see the portal)`);
+  if (result.itemsError) lines.push('(The item details could not be read automatically this time; please see the picture.)');
+  return lines;
+}
+
 /** One English line that says exactly what the picture covers. */
 export function titleFor(result, now = new Date()) {
   const when = `${now.toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' })} ET`;
@@ -42,7 +70,9 @@ export function titleFor(result, now = new Date()) {
   if (result.status !== 'ok' || !shot) return `${result.bank} - screenshot not posted (${result.status}) at ${when}`;
   const ends = shot.last4.split('+');
   const alert = `alert for account${ends.length > 1 ? 's' : ''} ending ${ends.join(', ')}`;
-  return `${result.bank} - ${alert} - ${showsFor(result)} (all accounts of this login) as of ${when}`;
+  // The item lines ride along in the title, separated by line breaks: the flow prints the title as
+  // HTML, so the list appears under the headline without the flow having to change.
+  return [`${result.bank} - ${alert} - ${showsFor(result)} (all accounts of this login) as of ${when}`, ...itemLines(result)].join('<br>');
 }
 
 /** POSTs to the flow. Error texts are fixed on purpose: they must never carry the address. */

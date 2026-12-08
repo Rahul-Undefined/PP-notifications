@@ -8,6 +8,7 @@
 
 import { chromium } from 'playwright-core';
 import path from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { dataDir, ensureDir, loadConfig, loadBank, loadCreds, loadState, findTodos, last4, stamp, log } from './common.mjs';
 
 /** The portal asked for something only a person may answer (one-time code, captcha, new password). */
@@ -147,6 +148,56 @@ async function waitLoaded(page, loaded, expectAtLeast, timeout) {
   return { total: final.total ?? count, decided: final.decided };
 }
 
+const DEFAULT_LABELS = [
+  'Account Name', 'Account Number', 'Paid Date', 'SEC Code', 'Description', 'Transaction Type', 'Company ID', 'Company Name',
+  'Individual Name', 'Individual ID', 'Trace Number', 'Check Number', 'Serial Number', 'Payee', 'Payee Name', 'Issued Date',
+  'Issue Date', 'Issued Amount', 'Paid Amount', 'Amount', 'Reason', 'Exception Reason', 'Exception Type',
+];
+
+/**
+ * Turns the text of one exception's details pane into fields.
+ * e.g. "$66,053.85 Unauthorized ACH Transaction Account Name: ACHPP/RPP_69086 ... Description: Bill.com - Payables Transaction Type: Debit ... Pay Return"
+ */
+export function parseItem(rowText, detailsText, labels = DEFAULT_LABELS) {
+  const text = squash(detailsText);
+  const any = labels.map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length).join('|');
+  const field = (label) => {
+    const found = new RegExp(`(?:^|\\s)${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*(.*?)(?=\\s+(?:${any}):|\\s+Pay(?:\\s+Return)?\\s*$|\\s+Return\\s*$|$)`, 'i').exec(text);
+    return found ? found[1].trim() : '';
+  };
+  const amount = (/\$\s?[\d,]+\.\d{2}/.exec(text) || /\$\s?[\d,]+\.\d{2}/.exec(squash(rowText)) || [''])[0];
+  // The heading sits between the amount and the first labelled field.
+  const head = new RegExp(`^(.*?)(?=\\s+(?:${any}):|$)`, 'i').exec(text)?.[1] || '';
+  const type = head.replace(amount, '').trim();
+  const check = field('Check Number') || field('Serial Number');
+  const payee = field('Payee') || field('Payee Name');
+  const description = field('Description') || [check && `Check ${check}`, payee].filter(Boolean).join(' - ') || field('Company Name') || field('Individual Name');
+  return { amount, type, description, account: last4(field('Account Name') || field('Account Number')) };
+}
+
+/**
+ * Reads every exception in the list. A row only shows its details when it is selected, so each row
+ * is clicked in turn. The only thing ever clicked is a row of the list named in the bank file:
+ * never Pay, Return or Submit.
+ * @returns {{items: object[], total: number}} total = rows in the list (items may be capped)
+ */
+async function readItems(page, cfg, timeout) {
+  const scope = cfg.frame ? page.frameLocator(cfg.frame) : page;
+  const rows = scope.locator(cfg.row);
+  const details = locate(page, cfg.details, cfg.frame);
+  const total = await rows.count();
+  const items = [];
+  for (let i = 0; i < Math.min(total, cfg.max ?? 15); i++) {
+    const row = rows.nth(i);
+    const rowText = await row.innerText({ timeout });
+    await row.scrollIntoViewIfNeeded({ timeout });
+    await row.click({ timeout });
+    const shown = await untilStable(page, details, timeout, { reads: 2, everyMs: 400 });
+    items.push(parseItem(rowText, shown, cfg.labels));
+  }
+  return { items, total };
+}
+
 async function login(page, bank, creds, timeout, onSubmitted) {
   await page.goto(bank.loginUrl, { timeout });
   const isIn = () => page.locator(bank.loggedInSelector).first().isVisible().catch(() => false);
@@ -173,6 +224,32 @@ async function logout(page, bank, graceMs = 0) {
   await link.waitFor({ state: 'hidden', timeout: 10000 });
 }
 
+/**
+ * PC only (--inspect): writes the structure of the exceptions area (tags, classes, short texts) to a
+ * local file, so the row/details selectors in the bank file can be checked against the real page.
+ */
+async function dumpStructure(page, cfg, file) {
+  const root = locate(page, cfg.inspectRoot || cfg.details, cfg.frame);
+  const tree = await root.evaluate((el) => {
+    const walk = (node, depth) => {
+      if (depth > 9) return null;
+      const own = [...node.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(' ').slice(0, 80);
+      return {
+        tag: node.tagName.toLowerCase(),
+        cls: (typeof node.className === 'string' && node.className.trim().slice(0, 80)) || undefined,
+        testId: node.getAttribute('test-id') || undefined,
+        role: node.getAttribute('role') || undefined,
+        text: own || undefined,
+        shadow: node.shadowRoot ? true : undefined,
+        kids: [...node.children].map((c) => walk(c, depth + 1)).filter(Boolean),
+      };
+    };
+    return walk(el, 0);
+  });
+  writeFileSync(file, JSON.stringify(tree, null, 1));
+  return file;
+}
+
 // If the run is cancelled (GitHub sends SIGINT, then SIGTERM) still try to leave the bank cleanly.
 let active = null;
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -192,7 +269,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
  * @returns {{status: 'ok'|'skipped'|'needs-human'|'mismatch'|'error', shots: {last4:string, file:string}[], count?: number|null, decided?: number|null, message?: string, logoutFailed?: boolean}}
  *   count = all exceptions the portal lists for the day; decided = how many already have a decision
  */
-export async function capture({ bank: bankName, accounts, expectAtLeast = 0 }) {
+export async function capture({ bank: bankName, accounts, expectAtLeast = 0, inspect = false }) {
   const cfg = loadConfig();
   const bank = loadBank(bankName);
   const todos = findTodos(bank);
@@ -207,6 +284,10 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0 }) {
   const shots = [];
   let count = null; // every exception the portal lists for the day
   let decided = null; // how many of those already have a decision
+  let items = null; // amount / description of each pending item, when the bank file asks for it
+  let itemsTotal = 0;
+  let itemsError = '';
+  let inspectFile = '';
   let result;
 
   // Cloud run: fresh browser + the saved registered-device state. PC: the bot's own profile, which
@@ -235,7 +316,21 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0 }) {
       else await page.screenshot({ path: file, fullPage: bank.screenshot?.fullPage !== false });
       shots.push({ last4: acct, file });
     }
-    result = { status: 'ok', shots, count, decided };
+    // After the picture: read amount and description of every pending item for the message text.
+    // If this part fails the picture is still posted, just without the list.
+    if (bank.items) {
+      try {
+        if (inspect) inspectFile = await dumpStructure(page, bank.items, path.join(outDir, `${bankName}-inspect-${stamp()}.json`));
+        ({ items, total: itemsTotal } = await readItems(page, bank.items, timeout));
+        // The totals say something is pending but no row was found: say so rather than show nothing.
+        const pending = (count ?? 0) - (decided ?? 0);
+        if (pending > 0 && items.length === 0) itemsError = 'the totals show pending items but no rows were found in the list';
+      } catch (err) {
+        itemsError = String(err.message).split('\n')[0];
+        log('The item list could not be read; posting the picture without it.');
+      }
+    }
+    result = { status: 'ok', shots, count, decided, items, itemsTotal, ...(itemsError ? { itemsError } : {}), ...(inspectFile ? { inspectFile } : {}) };
   } catch (err) {
     const diagnostic = path.join(ensureDir(path.join(dataDir, 'diagnostics')), `${bankName}-${stamp()}.png`);
     await page.screenshot({ path: diagnostic }).catch(() => {});

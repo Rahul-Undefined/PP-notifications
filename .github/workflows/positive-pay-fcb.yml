@@ -33,6 +33,10 @@ on:
         description: Rehearsal - log in and take the picture, but post NOTHING to the group (only a private note to the tool owner)
         type: boolean
         default: true
+      alert_id:
+        description: Testing only - runs started with the same text here count as the same alert, so only the first one does anything
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -62,13 +66,44 @@ jobs:
       group: positive-pay-fcb-capture
       cancel-in-progress: false
     steps:
+      # One alert email must give one screenshot. The mail trigger in Power Automate can hand the
+      # same email over twice (it did on 8 Dec 2026: two runs in the same second, two posts). Each
+      # alert gets a fingerprint; the first run leaves a marker under it, and because runs here go
+      # one at a time, a second run for the same email finds the marker and stops before the bank.
+      - name: Fingerprint of this alert
+        id: alert
+        env:
+          RECEIVED_AT: ${{ github.event.client_payload.receivedAt }}
+          EMAIL_TEXT: ${{ github.event.client_payload.emailText }}
+          ALERT_ID: ${{ inputs.alert_id }}
+        run: |
+          if [ -n "$RECEIVED_AT$EMAIL_TEXT$ALERT_ID" ]; then
+            echo "key=alert-$(printf '%s|%s|%s' "$RECEIVED_AT" "$EMAIL_TEXT" "$ALERT_ID" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Was this alert already handled?
+        id: seen
+        if: steps.alert.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .alert-handled
+          key: ${{ steps.alert.outputs.key }}
+          lookup-only: true
+      - name: Same alert again - nothing to do
+        if: steps.seen.outputs.cache-hit == 'true'
+        run: echo "This alert was already handled by an earlier run; stopping without logging in."
+
       - uses: actions/checkout@v4
+        if: steps.seen.outputs.cache-hit != 'true'
       - uses: actions/setup-node@v4
+        if: steps.seen.outputs.cache-hit != 'true'
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+        if: steps.seen.outputs.cache-hit != 'true'
       - name: Capture and hand over to Teams flow
+        id: run
+        if: steps.seen.outputs.cache-hit != 'true'
         timeout-minutes: 8
         run: xvfb-run -a node src/run.mjs --bank FCB
         env:
@@ -80,8 +115,19 @@ jobs:
           PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
       # No failure screenshot is uploaded: run artifacts of a public repository can be seen by anyone.
       - name: Tell the tool owner if the run stopped before it could report
-        if: failure() || cancelled()
+        if: (failure() || cancelled()) && steps.seen.outputs.cache-hit != 'true'
         run: node src/last-resort.mjs --bank FCB
         env:
           PPBOT_DATA: ${{ runner.temp }}/ppbot
           PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
+
+      # Whatever the outcome, this alert has now been dealt with (posted, or reported to the owner).
+      - name: Remember this alert
+        if: always() && steps.alert.outputs.key != '' && steps.seen.outputs.cache-hit != 'true' && steps.run.conclusion != 'skipped'
+        run: mkdir -p .alert-handled && date -u +%FT%TZ > .alert-handled/at
+      - name: Save the marker
+        if: always() && steps.alert.outputs.key != '' && steps.seen.outputs.cache-hit != 'true' && steps.run.conclusion != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .alert-handled
+          key: ${{ steps.alert.outputs.key }}

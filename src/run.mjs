@@ -8,6 +8,7 @@
 //
 // --parse-only  stop after reading the alert (no browser, no bank login)
 // --no-post     log in and take the picture, but keep it away from the group (a rehearsal)
+// --inspect     PC only: also write the structure of the exceptions area to a local file
 
 import { readFileSync } from 'node:fs';
 import { capture, selftest } from './capture.mjs';
@@ -42,7 +43,8 @@ async function main() {
     result = { status: 'error', shots: [], message: 'The alert email could not be read (no usable account number was found), so nothing was captured. Please check the portal by hand.' };
   } else {
     try {
-      result = await capture({ bank, accounts: wanted.map((a) => a.account), expectAtLeast });
+      // --inspect (PC only): also save the structure of the exceptions area to a local file.
+      result = await capture({ bank, accounts: wanted.map((a) => a.account), expectAtLeast, inspect: flag('inspect') && !inCloud });
     } catch (err) {
       result = { status: 'error', shots: [], message: err.message };
     }
@@ -55,7 +57,7 @@ main()
   .then((r) => {
     const fine = r.status === 'ok' || r.status === 'skipped';
     // The cloud log is public: say how it went, not what the portal showed. Details go to Teams.
-    console.log(inCloud ? JSON.stringify({ status: r.status, pictures: r.shots?.length ?? 0 }) : JSON.stringify(r, null, 2));
+    console.log(inCloud ? JSON.stringify({ status: r.status, pictures: r.shots?.length ?? 0, itemsRead: r.items ? r.items.length : null, itemsProblem: !!r.itemsError }) : JSON.stringify(r, null, 2));
     if (inCloud && r.logoutFailed) console.log('::warning::Log off from the bank could not be confirmed.');
     if (inCloud && !fine) console.log(`::error::The capture did not complete (${r.status}). Details were sent to the tool owner in Teams.`);
     process.exit(fine ? 0 : 2);
