@@ -185,15 +185,56 @@ async function readItems(page, cfg, timeout) {
   const scope = cfg.frame ? page.frameLocator(cfg.frame) : page;
   const rows = scope.locator(cfg.row);
   const details = locate(page, cfg.details, cfg.frame);
+  const text = (loc) => loc.first().innerText({ timeout: 3000 }).then(squash).catch(() => '');
   const total = await rows.count();
   const items = [];
   for (let i = 0; i < Math.min(total, cfg.max ?? 15); i++) {
     const row = rows.nth(i);
     const rowText = await row.innerText({ timeout });
+    const rowAmount = cfg.rowAmount ? await text(row.locator(cfg.rowAmount)) : '';
     await row.scrollIntoViewIfNeeded({ timeout });
-    await row.click({ timeout });
+    // The row itself takes the click. On FCB the parts inside a row do not accept clicks, so
+    // "rowClick" is left unset there; a bank file may name an inner spot where that is needed.
+    await (cfg.rowClick ? row.locator(cfg.rowClick).first() : row).click({ timeout });
+
+    // The pane must show THIS row before it is read: the row is marked selected and, where both
+    // are known, the amount in the pane equals the amount in the row. Otherwise the previous
+    // item's details could be read twice.
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const selected = !cfg.rowActiveClass || (await row.evaluate((el, cls) => el.classList.contains(cls), cfg.rowActiveClass).catch(() => false));
+      const paneAmount = cfg.amount && rowAmount ? await text(details.locator(cfg.amount)) : rowAmount;
+      if (selected && paneAmount === rowAmount) break;
+      if (Date.now() > deadline) throw new Error(`the details of item ${i + 1} did not open`);
+      await page.waitForTimeout(250);
+    }
     const shown = await untilStable(page, details, timeout, { reads: 2, everyMs: 400 });
-    items.push(parseItem(rowText, shown, cfg.labels));
+
+    if (cfg.field) {
+      // Labelled fields: read each "Label: value" block as a pair, whatever the labels are.
+      const pairs = Object.fromEntries(
+        await details.locator(cfg.field).evaluateAll(
+          (els, labelSel) =>
+            els.map((el) => {
+              const label = ((labelSel && el.querySelector(labelSel)?.textContent) || '').trim();
+              const all = el.textContent.replace(/\s+/g, ' ').trim();
+              const value = label ? all.replace(label, '') : all.slice(all.indexOf(':') + 1);
+              return [(label || all.slice(0, Math.max(0, all.indexOf(':')))).replace(/:\s*$/, '').trim(), value.trim()];
+            }),
+          cfg.fieldLabel || null,
+        ),
+      );
+      const check = pairs['Check Number'] || pairs['Serial Number'] || '';
+      const payee = pairs.Payee || pairs['Payee Name'] || '';
+      items.push({
+        amount: (cfg.amount && (await text(details.locator(cfg.amount)))) || rowAmount || (/\$\s?[\d,]+\.\d{2}/.exec(shown) || [''])[0],
+        type: cfg.type ? await text(details.locator(cfg.type)) : '',
+        description: pairs.Description || [check && `Check ${check}`, payee].filter(Boolean).join(' - ') || pairs['Company Name'] || pairs['Individual Name'] || '',
+        account: last4(pairs['Account Name'] || pairs['Account Number'] || ''),
+      });
+    } else {
+      items.push(parseItem(rowText, shown, cfg.labels));
+    }
   }
   return { items, total };
 }
@@ -320,8 +361,17 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
     // If this part fails the picture is still posted, just without the list.
     if (bank.items) {
       try {
-        if (inspect) inspectFile = await dumpStructure(page, bank.items, path.join(outDir, `${bankName}-inspect-${stamp()}.json`));
-        ({ items, total: itemsTotal } = await readItems(page, bank.items, timeout));
+        if (inspect) {
+          // PC inspect only: optional extra steps (e.g. show already-decisioned rows too) so the list
+          // has rows to look at on a day when nothing is pending. Never used for a posted picture.
+          if (bank.items.inspectSteps) {
+            await runSteps(page, bank.items.inspectSteps, {}, null, timeout);
+            await untilStable(page, locate(page, bank.items.inspectRoot || bank.items.details, bank.items.frame), timeout);
+          }
+          inspectFile = await dumpStructure(page, bank.items, path.join(outDir, `${bankName}-inspect-${stamp()}.json`));
+        }
+        // A short limit per action: if the list cannot be read, the picture must not be held up long.
+        ({ items, total: itemsTotal } = await readItems(page, bank.items, Math.min(timeout, bank.items.timeoutMs ?? 8000)));
         // The totals say something is pending but no row was found: say so rather than show nothing.
         const pending = (count ?? 0) - (decided ?? 0);
         if (pending > 0 && items.length === 0) itemsError = 'the totals show pending items but no rows were found in the list';
