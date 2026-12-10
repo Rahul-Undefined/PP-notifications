@@ -17,6 +17,9 @@ export function parseFcb(text) {
       account,
       last4: key,
       client: /Client:\s*(.+?)\s*Account ID:/i.exec(block)?.[1] || '',
+      // The bank's own time stamp of the alert, e.g. "12/09/2026 09:50 AM". It is the same in the
+      // original mail and in any forwarded copy of it, which is what makes one alert recognisable.
+      date: /Date:\s*(.+?)\s*Subject:/i.exec(block)?.[1] || '',
       exceptionCount: Number(/Exception count:\s*(\d+)/i.exec(block)?.[1] ?? NaN),
     });
   }

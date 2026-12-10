@@ -53,7 +53,9 @@
       { "type": "click", "frame": "iframe[title='PositivePay-Main']", "selector": "q2-select[test-id='selExceptionFilter']" },
       { "type": "click", "frame": "iframe[title='PositivePay-Main']", "selector": "q2-select[test-id='selExceptionFilter'] q2-option:text-is(\"All\")" }
     ],
-    "max": 15
+    "max": 15,
+    "shotEach": true,
+    "maxShots": 10
   },
   "logoutSteps": [
     { "type": "click", "selector": "a[test-id='menu-item-logoff']" }

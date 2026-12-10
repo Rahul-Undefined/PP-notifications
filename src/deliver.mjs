@@ -1,11 +1,12 @@
 // Hands the result to the "post to Teams" flow (a Teams-webhook flow in Power Automate, separate from
 // the alert flows). The bot itself holds no Microsoft login: it only knows this one webhook address.
 //
-// Body sent:  { bank, status, title, routeKey, message, receivedAt, shots: [{ last4, imageBase64 }] }
-//   status "ok"  -> the flow looks up routeKey in the PositivePayRouting list, posts the first shot
-//                   into the Positive Pay group and tags that row's owner. Names of clients and
-//                   people come from that list, never from this (public) repository.
-//   anything else -> shots is empty and routeKey is "", so the flow posts nothing to the group and
+// Body sent:  { bank, status, title, routeKey, message, receivedAt, shots, hostedContents, imagesHtml }
+//   status "ok"  -> the flow looks up routeKey in the PositivePayRouting list, posts every picture
+//                   (hostedContents + imagesHtml: one per exception) into the Positive Pay group and
+//                   tags that row's owner. Names of clients and people come from that list, never
+//                   from this (public) repository.
+//   anything else -> no pictures and routeKey is "", so the flow posts nothing to the group and
 //                   sends title + message to the tool owner only.
 // A skipped run posts nothing at all.
 
@@ -59,6 +60,9 @@ export function itemLines(result) {
   });
   const more = (result.itemsTotal || 0) - items.length;
   if (more > 0) lines.push(`... and ${more} more (see the portal)`);
+  // One picture per item is the rule; say so when the pictures stop before the list does.
+  const pictures = (result.shots || []).filter((s) => s.item).length;
+  if (pictures && pictures < items.length) lines.push(`(Pictures are attached for the first ${pictures} items.)`);
   if (result.itemsError) lines.push('(The item details could not be read automatically this time; please see the picture.)');
   return lines;
 }
@@ -121,15 +125,22 @@ export async function deliver(result, { rehearsal = false } = {}) {
 
   const ok = result.status === 'ok' && result.shots?.length > 0;
   const base = { bank: result.bank, receivedAt: result.receivedAt || '' };
+  const pics = ok && !rehearsal ? result.shots.map((s) => readFileSync(s.file).toString('base64')) : [];
   const body = rehearsal
-    ? { ...base, status: 'rehearsal', title: `REHEARSAL, nothing was posted to the group - ${titleFor(result)}`, routeKey: '', message: ok ? `The run worked: ${result.shots.length} picture(s) taken.` : result.message || '', shots: [] }
+    ? { ...base, status: 'rehearsal', title: `REHEARSAL, nothing was posted to the group - ${titleFor(result)}`, routeKey: '', message: ok ? `The run worked: ${result.shots.length} picture(s) taken.` : result.message || '', shots: [], hostedContents: [], imagesHtml: '' }
     : {
         ...base,
         status: result.status,
         title: titleFor(result),
         routeKey: ok ? `${result.bank}-${result.shots[0].last4.split('+')[0]}` : '',
         message: [result.message, result.logoutFailed ? 'Log off could not be confirmed.' : ''].filter(Boolean).join(' '),
-        shots: ok ? result.shots.map((s) => ({ last4: s.last4, imageBase64: readFileSync(s.file).toString('base64') })) : [],
+        // shots: kept for the earlier version of the flow, which posts the first picture only.
+        shots: pics.map((b64, i) => ({ last4: result.shots[i].last4, ...(i === 0 ? { imageBase64: b64 } : {}) })),
+        // Every picture, in the shape Teams wants for pictures inside a message. The flow drops both
+        // values into its message body as they are: hostedContents as a list, imagesHtml as text.
+        hostedContents: pics.map((b64, i) => ({ '@microsoft.graph.temporaryId': String(i + 1), contentBytes: b64, contentType: 'image/png' })),
+        // The flow pastes this inside a JSON string, so the quotes arrive already escaped.
+        imagesHtml: pics.map((_, i) => `<img src=\\"../hostedContents/${i + 1}/$value\\">`).join('<br>'),
       };
   await post(url, body);
   markReported();

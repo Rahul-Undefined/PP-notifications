@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       wanted: ${{ steps.check.outputs.wanted }}
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@v4
       - id: check
@@ -66,20 +67,17 @@ jobs:
       group: positive-pay-fcb-capture
       cancel-in-progress: false
     steps:
-      # One alert email must give one screenshot. The mail trigger in Power Automate can hand the
-      # same email over twice (it did on 8 Dec 2026: two runs in the same second, two posts). Each
-      # alert gets a fingerprint; the first run leaves a marker under it, and because runs here go
-      # one at a time, a second run for the same email finds the marker and stops before the bank.
-      - name: Fingerprint of this alert
+      # One alert must give one screenshot. On 8 and 9 Dec 2026 each alert gave two: the mailbox
+      # holds the bank's mail and a forwarded copy of it, and both start a run. The check job names
+      # the alert by its content (account, the bank's date line, exception count), which is the same
+      # in both mails. The first run leaves a marker under that name, and because runs here go one
+      # at a time, the second run finds the marker and stops before the bank.
+      - name: Name of this alert
         id: alert
         env:
-          RECEIVED_AT: ${{ github.event.client_payload.receivedAt }}
-          EMAIL_TEXT: ${{ github.event.client_payload.emailText }}
-          ALERT_ID: ${{ inputs.alert_id }}
+          FINGERPRINT: ${{ needs.check.outputs.fingerprint }}
         run: |
-          if [ -n "$RECEIVED_AT$EMAIL_TEXT$ALERT_ID" ]; then
-            echo "key=alert-$(printf '%s|%s|%s' "$RECEIVED_AT" "$EMAIL_TEXT" "$ALERT_ID" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
-          fi
+          if [ -n "$FINGERPRINT" ]; then echo "key=seen-$FINGERPRINT" >> "$GITHUB_OUTPUT"; fi
       - name: Was this alert already handled?
         id: seen
         if: steps.alert.outputs.key != ''

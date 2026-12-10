@@ -181,13 +181,14 @@ export function parseItem(rowText, detailsText, labels = DEFAULT_LABELS) {
  * never Pay, Return or Submit.
  * @returns {{items: object[], total: number}} total = rows in the list (items may be capped)
  */
-async function readItems(page, cfg, timeout) {
+async function readItems(page, cfg, timeout, shoot = null) {
   const scope = cfg.frame ? page.frameLocator(cfg.frame) : page;
   const rows = scope.locator(cfg.row);
   const details = locate(page, cfg.details, cfg.frame);
   const text = (loc) => loc.first().innerText({ timeout: 3000 }).then(squash).catch(() => '');
   const total = await rows.count();
   const items = [];
+  const shots = []; // one picture per item, taken while that item's details are on screen
   for (let i = 0; i < Math.min(total, cfg.max ?? 15); i++) {
     const row = rows.nth(i);
     const rowText = await row.innerText({ timeout });
@@ -235,8 +236,10 @@ async function readItems(page, cfg, timeout) {
     } else {
       items.push(parseItem(rowText, shown, cfg.labels));
     }
+    // The picture of this item: its row is selected and its details are open and settled.
+    if (shoot && i < (cfg.maxShots ?? 10)) shots.push(await shoot(i));
   }
-  return { items, total };
+  return { items, total, shots };
 }
 
 async function login(page, bank, creds, timeout, onSubmitted) {
@@ -370,8 +373,23 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
           }
           inspectFile = await dumpStructure(page, bank.items, path.join(outDir, `${bankName}-inspect-${stamp()}.json`));
         }
+        // shotEach: one picture per item (its row selected, its details open) instead of the single
+        // overview above, which only ever shows the first item's details.
+        const label = rounds[0];
+        const shoot = bank.items.shotEach && bank.screenshot?.selector
+          ? async (i) => {
+              const file = path.join(outDir, `${bankName}-${label}-item${i + 1}-${stamp()}.png`);
+              await locate(page, fillTemplate(bank.screenshot.selector, { account: label, last4: label }, null), bank.screenshot.frame).screenshot({ path: file, timeout });
+              return file;
+            }
+          : null;
         // A short limit per action: if the list cannot be read, the picture must not be held up long.
-        ({ items, total: itemsTotal } = await readItems(page, bank.items, Math.min(timeout, bank.items.timeoutMs ?? 8000)));
+        let itemShots = [];
+        ({ items, total: itemsTotal, shots: itemShots } = await readItems(page, bank.items, Math.min(timeout, bank.items.timeoutMs ?? 8000), shoot));
+        // Only a complete set replaces the overview; anything less keeps the overview picture.
+        if (itemShots.length && itemShots.length === Math.min(items.length, bank.items.maxShots ?? 10)) {
+          shots.splice(0, shots.length, ...itemShots.map((file, i) => ({ last4: label, file, item: i + 1 })));
+        }
         // The totals say something is pending but no row was found: say so rather than show nothing.
         const pending = (count ?? 0) - (decided ?? 0);
         if (pending > 0 && items.length === 0) itemsError = 'the totals show pending items but no rows were found in the list';
