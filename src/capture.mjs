@@ -294,6 +294,43 @@ async function dumpStructure(page, cfg, file) {
   return file;
 }
 
+/**
+ * PC only (--inspect): writes the portal's own menu (links and buttons that carry a test-id, with
+ * their text, whether they are on screen and where) to a local file. Used when the bank changes the
+ * page layout, to see which menu names still exist. Menu entries only: no account data is read.
+ */
+async function dumpNav(page, file) {
+  const nav = await page
+    .evaluate(() => {
+      const out = [];
+      const walk = (root) => {
+        for (const el of root.querySelectorAll('*')) {
+          const id = el.getAttribute('test-id') || '';
+          if (/^(menu|nav|btnMenu|btnMore|logoff|logout)/i.test(id) || (el.tagName === 'A' && /^menu/i.test(id))) {
+            const r = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            out.push({
+              tag: el.tagName.toLowerCase(),
+              testId: id,
+              text: (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+              shown: r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none',
+              x: Math.round(r.x),
+              y: Math.round(r.y),
+              expanded: el.getAttribute('aria-expanded') || undefined,
+              parent: el.parentElement ? `${el.parentElement.tagName.toLowerCase()}.${String(el.parentElement.className || '').trim().split(/\s+/).slice(0, 3).join('.')}` : undefined,
+            });
+          }
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      };
+      walk(document);
+      return { width: window.innerWidth, height: window.innerHeight, url: location.hash.slice(0, 60), items: out };
+    })
+    .catch((err) => ({ error: String(err.message).split('\n')[0] }));
+  writeFileSync(file, JSON.stringify(nav, null, 1));
+  return file;
+}
+
 // If the run is cancelled (GitHub sends SIGINT, then SIGTERM) still try to leave the bank cleanly.
 let active = null;
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -332,6 +369,7 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
   let itemsTotal = 0;
   let itemsError = '';
   let inspectFile = '';
+  let navFile = '';
   let result;
 
   // Cloud run: fresh browser + the saved registered-device state. PC: the bot's own profile, which
@@ -349,6 +387,7 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
     await login(page, bank, creds, timeout, () => { submitted = true; active = { page, bank }; });
     loggedIn = true;
     active = { page, bank };
+    if (inspect) navFile = await dumpNav(page, path.join(outDir, `${bankName}-nav-${stamp()}.json`));
     // perAccount:false = the portal shows every account's exceptions on one page, so one picture per run.
     const rounds = bank.perAccount === false ? [wanted.join('+')] : wanted;
     for (const acct of rounds) {
@@ -398,12 +437,14 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
         log('The item list could not be read; posting the picture without it.');
       }
     }
-    result = { status: 'ok', shots, count, decided, items, itemsTotal, ...(itemsError ? { itemsError } : {}), ...(inspectFile ? { inspectFile } : {}) };
+    result = { status: 'ok', shots, count, decided, items, itemsTotal, ...(itemsError ? { itemsError } : {}), ...(inspectFile ? { inspectFile } : {}), ...(navFile ? { navFile } : {}) };
   } catch (err) {
     const diagnostic = path.join(ensureDir(path.join(dataDir, 'diagnostics')), `${bankName}-${stamp()}.png`);
     await page.screenshot({ path: diagnostic }).catch(() => {});
+    // PC inspect: the menu as it stood when the run stopped, to see what the bank changed.
+    const navAtStop = inspect ? await dumpNav(page, path.join(outDir, `${bankName}-nav-stopped-${stamp()}.json`)) : '';
     const status = err instanceof NeedsHuman ? 'needs-human' : err instanceof Mismatch ? 'mismatch' : 'error';
-    result = { status, shots: [], count, message: err.message, diagnostic };
+    result = { status, shots: [], count, message: err.message, diagnostic, ...(navFile ? { navFile } : {}), ...(navAtStop ? { navAtStop } : {}) };
   } finally {
     if (submitted) {
       try {
