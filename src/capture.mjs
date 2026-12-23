@@ -361,12 +361,19 @@ async function dumpNav(page, file) {
       const walk = (root) => {
         for (const el of root.querySelectorAll('*')) {
           const id = el.getAttribute('test-id') || '';
-          if (/^(menu|nav|btnMenu|btnMore|logoff|logout)/i.test(id) || (el.tagName === 'A' && /^menu/i.test(id))) {
+          // Entries with a menu test-id (FCB), and any link or button inside a navigation area or
+          // an open drawer (Busey has no test-ids).
+          const inNav = /^(A|BUTTON)$/.test(el.tagName) && !!el.closest('nav,[role=navigation],[role=dialog],[role=menu]');
+          if (/^(menu|nav|btnMenu|btnMore|logoff|logout)/i.test(id) || (el.tagName === 'A' && /^menu/i.test(id)) || inNav) {
             const r = el.getBoundingClientRect();
             const style = getComputedStyle(el);
             out.push({
               tag: el.tagName.toLowerCase(),
-              testId: id,
+              testId: id || undefined,
+              id: el.id || undefined,
+              href: el.getAttribute('href') ? el.getAttribute('href').split('?')[0].slice(0, 60) : undefined,
+              qa: el.getAttribute('data-qa') || undefined,
+              cls: (typeof el.className === 'string' && el.className.trim().split(/\s+/).slice(0, 3).join(' ')) || undefined,
               text: (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
               shown: r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none',
               x: Math.round(r.x),

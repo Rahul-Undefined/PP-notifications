@@ -42,7 +42,7 @@
     "text=/register (this )?device|security question/i",
     "text=/captcha|are you a robot|unusual activity/i",
     "text=/password (has )?expired|change your password|account (is )?locked|locked out/i",
-    "text=/(invalid|incorrect) (login|user|password|credentials|customer)|(login|password) (is |was )?(invalid|incorrect)|unable to (log|sign) you in/i"
+    "text=/user authorization failed|authorization failed|(invalid|incorrect) (login|user|password|credentials|customer)|(login|password) (is |was )?(invalid|incorrect)|unable to (log|sign) you in/i"
   ],
   "steps": [
     {
@@ -54,7 +54,7 @@
     {
       "type": "menuClick",
       "via": ":text-matches(\"other services\", \"i\")",
-      "selector": "a[href$='/CPOSPAY']",
+      "selector": "nav[data-qa='side-nav'] :text-matches(\"positive pay\", \"i\")",
       "until": "form[class*='ssoForm']"
     },
     {
