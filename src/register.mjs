@@ -11,7 +11,7 @@
 import { chromium } from 'playwright-core';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { dataDir, ensureDir, loadConfig, loadBank, statePath, siteOf, log } from './common.mjs';
+import { dataDir, ensureDir, loadConfig, loadBank, statePath, siteOf, stamp, log } from './common.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -52,7 +52,7 @@ function outline() {
         };
         if (tag === 'select') item.selected = el.selectedOptions[0]?.text;
         if (custom && attr(el, 'type') !== 'password') {
-          item.attrs = Object.fromEntries([...el.attributes].filter((a) => !/^(class|id|style)$/.test(a.name)).slice(0, 12).map((a) => [a.name, a.value.slice(0, 60)]));
+          item.attrs = Object.fromEntries([...el.attributes].filter((a) => !/^(class|id|style|value)$/.test(a.name)).slice(0, 12).map((a) => [a.name, a.value.slice(0, 60)]));
         }
         out.push(item);
       }
@@ -106,7 +106,8 @@ export async function register({ bank: bankName, drive }) {
   if (!bank.loginUrl || bank.loginUrl.startsWith('TODO')) throw new Error(`banks/${bankName.toLowerCase()}.json has no loginUrl yet.`);
   const profile = ensureDir(path.join(dataDir, `profile-${bankName.toLowerCase()}`));
   // One folder per bank (FCB's first visit, 4 Dec 2026, is in the folder above).
-  const notes = ensureDir(path.join(dataDir, 'discover', bankName.toLowerCase()));
+  // and one per visit, so the notes of two visits never mix.
+  const notes = ensureDir(path.join(dataDir, 'discover', bankName.toLowerCase(), stamp()));
 
   const context = await chromium.launchPersistentContext(profile, { channel: cfg.browserChannel, headless: !!drive && cfg.headless, viewport: drive ? cfg.viewport : null });
   let open = true;
@@ -135,10 +136,8 @@ export async function register({ bank: bankName, drive }) {
       const look = looks.get(current) || { seen: '', pending: '' };
       looks.set(current, look);
       const url = current.url();
-      // Skip the login form and one-time-code pages. A password box on screen is the sign of the
-      // login form; the address alone is not (Busey's hand-over page to Positive Pay has "login" in it).
-      if (/mfa|#otp/i.test(url)) continue;
-      if (await current.locator('input[type=password]').first().isVisible().catch(() => false)) continue;
+      // The login form is noted too (the names of its fields are needed); what is typed into a
+      // field is never read, only the structure of the page.
       const size = await current.evaluate(() => document.querySelectorAll('*').length + document.body.innerText.length).catch(() => -1);
       const sig = `${url}|${size}`;
       if (size < 0 || sig === look.seen) continue;
@@ -152,6 +151,13 @@ export async function register({ bank: bankName, drive }) {
   const again = await chromium.launchPersistentContext(profile, { channel: cfg.browserChannel, headless: true });
   let state;
   try {
+    // A bank may remember the device in the page's local storage instead of a cookie (Busey keeps a
+    // device token there). The browser only hands local storage over for a site that has a page
+    // open, so open one on the bank's address WITHOUT contacting the bank: every request of this
+    // page is answered here with an empty page.
+    const blank = await again.newPage();
+    await blank.route('**/*', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<html><body></body></html>' }));
+    await blank.goto(`${new URL(bank.loginUrl).origin}/ppbot-read-state`, { waitUntil: 'domcontentloaded' }).catch(() => {});
     state = await again.storageState({ indexedDB: true });
   } finally {
     await again.close();
@@ -161,11 +167,12 @@ export async function register({ bank: bankName, drive }) {
   state.origins = state.origins.filter((o) => new URL(o.origin).hostname.endsWith(site));
   const file = statePath(bankName);
   writeFileSync(file, JSON.stringify(state));
+  const kept = state.cookies.length + state.origins.reduce((n, o) => n + (o.localStorage?.length || 0) + (o.indexedDB?.length || 0), 0);
   return {
-    status: state.cookies.length ? 'ok' : 'error',
-    message: state.cookies.length
-      ? `Saved registered-device state for ${site} (${state.cookies.length} cookies). Noted ${count} page view(s).`
-      : `No ${site} cookies were left after closing: the device was probably not registered.`,
+    status: kept ? 'ok' : 'error',
+    message: kept
+      ? `Saved registered-device state for ${site} (${state.cookies.length} cookies, ${kept - state.cookies.length} stored item(s)). Noted ${count} page view(s).`
+      : `Nothing from ${site} was left in the browser after closing: the device was probably not registered.`,
     stateFile: file,
     notes,
     shots: [],
