@@ -23,8 +23,7 @@
     "text=/(invalid|incorrect) (login|user|password|credentials)|(login|password) (is |was )?(invalid|incorrect)|unable to (log|sign) you in/i"
   ],
   "steps": [
-    { "type": "click", "selector": "a[test-id='menu-item-commercial']", "unlessVisible": "a[test-id='menu-item-commercial'][aria-expanded='true']" },
-    { "type": "click", "selector": "a[test-id='menu-item-PositivePayIntegrated_SDK']" },
+    { "type": "menuClick", "via": "a[test-id='menu-item-commercial']", "selector": "a[test-id='menu-item-PositivePayIntegrated_SDK']", "until": "iframe[title='PositivePay-Main']" },
     { "type": "waitFor", "frame": "iframe[title='PositivePay-Main']", "selector": "div.exception-details" },
     { "type": "expectValue", "frame": "iframe[title='PositivePay-Main']", "selector": "q2-select[test-id='selExceptionFilter'] input.input-field", "value": "Decision Needed" }
   ],

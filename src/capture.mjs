@@ -62,6 +62,31 @@ export async function runSteps(page, steps, vars, creds, timeout) {
       if (step.unlessVisible && (await locate(page, fillTemplate(step.unlessVisible, vars, null), step.frame).isVisible().catch(() => false))) continue;
       if (step.type === 'goto') await page.goto(fillTemplate(step.url, vars, null), { timeout });
       else if (step.type === 'click') await target().click({ timeout });
+      else if (step.type === 'menuClick') {
+        // A menu entry that is only on screen while its parent ("via") is open. Seen on FCB after the
+        // menu moved to a top bar (15 and 22 Dec 2026): the parent was clicked, the entry never showed
+        // and the run stopped after 30 s. A drop-down can ignore a click made while the page is still
+        // loading, or close again by itself, so: open, click, check, and try again a few times.
+        // "until" (optional) is something that must be on screen once the entry has really opened.
+        const parent = locate(page, fillTemplate(step.via, vars, null), step.frame);
+        const arrived = step.until ? page.locator(fillTemplate(step.until, vars, null)).first() : null;
+        const tries = step.tries ?? 4;
+        let done = false;
+        for (let attempt = 1; attempt <= tries && !done; attempt++) {
+          try {
+            if (!(await target().isVisible().catch(() => false))) {
+              await parent.click({ timeout: attempt === 1 ? timeout : 10000 });
+              await target().waitFor({ state: 'visible', timeout: step.openWithinMs ?? 4000 });
+            }
+            await target().click({ timeout: 8000 });
+            if (arrived) await arrived.waitFor({ state: 'visible', timeout: step.arriveWithinMs ?? 12000 });
+            done = true;
+          } catch {
+            if (attempt < tries) await page.waitForTimeout(1000);
+          }
+        }
+        if (!done) throw new Error(`the menu entry could not be opened in ${tries} tries`);
+      }
       else if (step.type === 'fill') {
         // Read the field back before going on. A browser's own autofill can run before or after
         // the bot types and leave something else in the field (seen: the password twice). A wrong
