@@ -38,7 +38,7 @@
   ],
   "loggedInSelector": "button[class*='hamburgerButton']",
   "stopIfVisible": [
-    "text=/user verification|one[- ]time (pass)?code|enter code|secure access code|verification code|security code/i",
+    "text=/user verification|passcode was sent|enter code|secure access code|verification code|security code/i",
     "text=/register (this )?device|security question/i",
     "text=/captcha|are you a robot|unusual activity/i",
     "text=/password (has )?expired|change your password|account (is )?locked|locked out/i",
