@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { capture, selftest } from './capture.mjs';
 import { triggerPayload, alertedAccounts } from './trigger.mjs';
 import { deliver } from './deliver.mjs';
-import { log } from './common.mjs';
+import { log, loadBank } from './common.mjs';
 
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(`--${name}`);
@@ -49,7 +49,7 @@ async function main() {
       result = { status: 'error', shots: [], message: err.message };
     }
   }
-  await deliver({ bank, receivedAt: payload.receivedAt || '', ...result }, { rehearsal });
+  await deliver({ bank, bankLabel: loadBank(bank).label || bank, receivedAt: payload.receivedAt || '', ...result }, { rehearsal });
   return result;
 }
 

@@ -1,0 +1,125 @@
+# Runs the Screenshot Bot for BUSEY in the cloud. Same design as positive-pay-fcb.yml (see the notes
+# there): started by a Power Automate relay flow (repository dispatch, event type
+# positive-pay-busey, payload { emailText, receivedAt }) or by hand from the Actions tab.
+#
+# Repository secrets needed, typed in by the owner:
+#   BUSEY_COMPANY_ID   the Customer ID of the login page
+#   BUSEY_USER_ID, BUSEY_PASSWORD
+#   BUSEY_BROWSER_STATE  registered-device state from register-device.ps1 -Bank BUSEY -CopyForCloud
+#                        (Busey keeps its device token in the site's local storage; the state carries it)
+#   TEAMS_WEBHOOK_URL    shared with the FCB workflow
+#
+# This repository is public: nothing here may print bank data.
+
+name: Positive Pay screenshot - Busey
+
+on:
+  repository_dispatch:
+    types: [positive-pay-busey]
+  workflow_dispatch:
+    inputs:
+      accounts:
+        description: Last 4 digits of the account(s), comma separated
+        required: true
+        default: "7790"
+      dry:
+        description: Rehearsal - log in and take the picture, but post NOTHING to the group (only a private note to the tool owner)
+        type: boolean
+        default: true
+      alert_id:
+        description: Testing only - runs started with the same text here count as the same alert, so only the first one does anything
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # Fast and without secrets: is this alert for one of our accounts? Alerts for other accounts end
+  # here, so a burst of emails cannot crowd a wanted run out of the capture queue below.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      wanted: ${{ steps.check.outputs.wanted }}
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: node src/check.mjs --bank BUSEY
+
+  capture:
+    needs: check
+    if: needs.check.outputs.wanted == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    # One bank session at a time for this user. GitHub keeps one run going and one waiting; a third
+    # wanted run arriving in the same minute replaces the waiting one, which is fine: it would have
+    # taken the same picture.
+    concurrency:
+      group: positive-pay-busey-capture
+      cancel-in-progress: false
+    steps:
+      # One alert must give one screenshot. On 8 and 9 Dec 2026 each alert gave two: the mailbox
+      # holds the bank's mail and a forwarded copy of it, and both start a run. The check job names
+      # the alert by its content (account, the bank's date line, exception count), which is the same
+      # in both mails. The first run leaves a marker under that name, and because runs here go one
+      # at a time, the second run finds the marker and stops before the bank.
+      - name: Name of this alert
+        id: alert
+        env:
+          FINGERPRINT: ${{ needs.check.outputs.fingerprint }}
+        run: |
+          if [ -n "$FINGERPRINT" ]; then echo "key=seen-$FINGERPRINT" >> "$GITHUB_OUTPUT"; fi
+      - name: Was this alert already handled?
+        id: seen
+        if: steps.alert.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .alert-handled
+          key: ${{ steps.alert.outputs.key }}
+          lookup-only: true
+      - name: Same alert again - nothing to do
+        if: steps.seen.outputs.cache-hit == 'true'
+        run: echo "This alert was already handled by an earlier run; stopping without logging in."
+
+      - uses: actions/checkout@v4
+        if: steps.seen.outputs.cache-hit != 'true'
+      - uses: actions/setup-node@v4
+        if: steps.seen.outputs.cache-hit != 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        if: steps.seen.outputs.cache-hit != 'true'
+      - name: Capture and hand over to Teams flow
+        id: run
+        if: steps.seen.outputs.cache-hit != 'true'
+        timeout-minutes: 8
+        run: xvfb-run -a node src/run.mjs --bank BUSEY
+        env:
+          PPBOT_DATA: ${{ runner.temp }}/ppbot
+          PPBOT_CHANNEL: chrome
+          PPBOT_BUSEY_USER_ID: ${{ secrets.BUSEY_USER_ID }}
+          PPBOT_BUSEY_PASSWORD: ${{ secrets.BUSEY_PASSWORD }}
+          PPBOT_BUSEY_COMPANY_ID: ${{ secrets.BUSEY_COMPANY_ID }}
+          PPBOT_BUSEY_STATE: ${{ secrets.BUSEY_BROWSER_STATE }}
+          PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
+      # No failure screenshot is uploaded: run artifacts of a public repository can be seen by anyone.
+      - name: Tell the tool owner if the run stopped before it could report
+        if: (failure() || cancelled()) && steps.seen.outputs.cache-hit != 'true'
+        run: node src/last-resort.mjs --bank BUSEY
+        env:
+          PPBOT_DATA: ${{ runner.temp }}/ppbot
+          PPBOT_TEAMS_WEBHOOK: ${{ secrets.TEAMS_WEBHOOK_URL }}
+
+      # Whatever the outcome, this alert has now been dealt with (posted, or reported to the owner).
+      - name: Remember this alert
+        if: always() && steps.alert.outputs.key != '' && steps.seen.outputs.cache-hit != 'true' && steps.run.conclusion != 'skipped'
+        run: mkdir -p .alert-handled && date -u +%FT%TZ > .alert-handled/at
+      - name: Save the marker
+        if: always() && steps.alert.outputs.key != '' && steps.seen.outputs.cache-hit != 'true' && steps.run.conclusion != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: .alert-handled
+          key: ${{ steps.alert.outputs.key }}

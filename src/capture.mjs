@@ -503,14 +503,16 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
         // prepareSteps: what must be done before the rows can be seen, e.g. open the group that
         // holds the pending items (Busey). Only what the bank file lists; each step may be skipped
         // with unlessVisible when the rows are already showing.
-        if (bank.items.prepareSteps) page = await runSteps(page, bank.items.prepareSteps, {}, null, Math.min(timeout, bank.items.timeoutMs ?? 8000));
-        // A short limit per action: if the list cannot be read, the picture must not be held up long.
-        let itemShots = [];
-        let itemCfg = bank.items;
         // PC inspect only: on a day with nothing pending, read the rows of the list named by
         // inspectRow instead (already-decisioned items), so the reading can be checked on real
         // rows. The result is marked so it is never mistaken for pending items.
-        if (inspect && bank.items.inspectRow && (count ?? 0) - (decided ?? 0) <= 0) {
+        const checkOnly = inspect && !!bank.items.inspectRow && (count ?? 0) - (decided ?? 0) <= 0;
+        // Not with inspectRow: on Busey opening one group closes the other, which would hide the rows again.
+        if (bank.items.prepareSteps && !checkOnly) page = await runSteps(page, bank.items.prepareSteps, {}, null, Math.min(timeout, bank.items.timeoutMs ?? 8000));
+        // A short limit per action: if the list cannot be read, the picture must not be held up long.
+        let itemShots = [];
+        let itemCfg = bank.items;
+        if (checkOnly) {
           itemCfg = { ...bank.items, row: bank.items.inspectRow };
           inspectRows = true;
         }

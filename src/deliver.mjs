@@ -71,12 +71,14 @@ export function itemLines(result) {
 export function titleFor(result, now = new Date()) {
   const when = `${now.toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' })} ET`;
   const shot = result.shots?.[0];
-  if (result.status !== 'ok' || !shot) return `${result.bank} - screenshot not posted (${result.status}) at ${when}`;
+  // bankLabel: how the bank is written for people ("Busey"); bank stays the code used for routing ("BUSEY").
+  const name = result.bankLabel || result.bank;
+  if (result.status !== 'ok' || !shot) return `${name} - screenshot not posted (${result.status}) at ${when}`;
   const ends = shot.last4.split('+');
   const alert = `alert for account${ends.length > 1 ? 's' : ''} ending ${ends.join(', ')}`;
   // The item lines ride along in the title, separated by line breaks: the flow prints the title as
   // HTML, so the list appears under the headline without the flow having to change.
-  return [`${result.bank} - ${alert} - ${showsFor(result)} (all accounts of this login) as of ${when}`, ...itemLines(result)].join('<br>');
+  return [`${name} - ${alert} - ${showsFor(result)} (all accounts of this login) as of ${when}`, ...itemLines(result)].join('<br>');
 }
 
 /** POSTs to the flow. Error texts are fixed on purpose: they must never carry the address. */

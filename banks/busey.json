@@ -1,6 +1,7 @@
 {
   "_note": "Busey Business Access (ba.busey.com, a Bottomline site) hands over to a separate Positive Pay site (centrixsecure.com) that opens in a SECOND TAB: menu > Other Services > Positive Pay > LOGIN > CONTINUE. There: Exception Processing > Quick Exception Processing, whose content sits in the frame 'bodyFrame' and shows the groups 'Decisions Needed (n)', 'Decisioned (n)' and 'Total (n)'. Names read from the registration visits of 23 Dec 2026: the login form, the menu button, the hand-over page, the Positive Pay menu and the summary card. Class names on the first site are generated (name-0-2-123), so only the stable part is used. NOT yet read from the real page, because no exception was listed during the visits: the two menu entries inside the drawer, the CONTINUE button of the leave-site notice, both Log Out entries (all found by their text) and above all the exception rows and the details pane (see items). The bot may click only what is listed here: never Pay, Return or Add Rule. Log off happens twice: in the Positive Pay tab (gear > Log Out) and in the first tab (menu > Log Out). A new browser is asked for a one-time passcode by email; the registered device is remembered in the site's local storage, which the saved state carries.",
   "bank": "BUSEY",
+  "label": "Busey",
   "accounts": {
     "7790": true,
     "_note": "Last four digits of the Client ID in the alert email. Client and owner names are NOT kept here (this repository is public): the Teams flow reads them from the PositivePayRouting list, key BUSEY-<last4>."
