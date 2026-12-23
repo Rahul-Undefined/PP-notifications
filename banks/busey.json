@@ -76,7 +76,7 @@
     }
   ],
   "loaded": {
-    "_note": "Positive proof the data is on screen: the summary's own headers. 'Total (n)' counts every exception of the day, 'Decisioned (n)' those that already have a decision, so still-pending = total - decisioned. The page shows 0 everywhere for a moment before its data arrives; a run started by an alert email therefore waits for a non-zero total.",
+    "_note": "Positive proof the data is on screen: the summary's own headers. 'Total (n)' counts every exception of the day, 'Decisioned (n)' those that already have a decision, so still-pending = total - decisioned. The page shows 0 everywhere for a moment before its data arrives (seen 23 Dec 2026); a run started by an alert email therefore waits for a non-zero total.",
     "frame": "iframe#bodyFrame",
     "selector": "#summary",
     "countPattern": "Total\\s*\\(\\s*(\\d+)\\s*\\)",
@@ -88,7 +88,7 @@
     "selector": "div.big-card.row"
   },
   "items": {
-    "_note": "NOT VERIFIED: no exception was on the page when it was read (23 Dec 2026), so the row and the details pane below are guesses that stay inside the Decisions Needed list. To finish: on a day with exceptions run on a PC with --inspect (it opens the Decisioned group too and writes the structure of the card), then set row, rowAmount, details, amount, type, field and description from that file. Until then a run still gives the overview picture, without the list.",
+    "_note": "Read from the real page on 23 Dec 2026 with one already-decisioned ACH exception on it (nothing was pending): rows are 'div.row.exception' inside a group's list, the details pane is #exception-details (heading, label-value pairs, two free lines of which the second is the description). The decision controls sit in #exception-decision-content and are never touched. Not yet seen: a pending row, a check exception, and whether exceptions of one kind are folded under a 'list-header' that must be opened first (expandAll opens any that are on screen and closed). On a PC with --inspect and nothing pending, the rows of the Decisioned list are read instead (inspectRow) so the reading can be checked.",
     "frame": "iframe#bodyFrame",
     "prepareSteps": [
       {
@@ -98,16 +98,14 @@
         "unlessVisible": "#etms-decisions-needed-collapsible-section.active"
       }
     ],
-    "row": "#NeedingDecision-list > *",
-    "details": "div.big-card.row > div.col.s12.m7.push-m5",
-    "labels": [
-      "Decision",
-      "Decisioned By",
-      "Client ID",
-      "Amount",
-      "Paid Date"
-    ],
+    "expandAll": "#summary .list-header:has(i.icon-expand)",
+    "row": "#NeedingDecision-list div.row.exception",
+    "details": "#exception-details",
+    "amount": "div.col.s12.m6.xl4:has-text(\"Amount:\")",
+    "type": "h1",
+    "field": "div.row.with-margin > div.col.s12.m6.xl4",
     "accountLabel": "Client ID",
+    "description": "div.row.with-margin.col > span:last-of-type",
     "inspectRoot": "div.big-card.row",
     "inspectSteps": [
       {
@@ -117,6 +115,7 @@
         "unlessVisible": "#decisioned-collapsible-section.active"
       }
     ],
+    "inspectRow": "#decisioned-collapsible-section div.row.exception",
     "max": 15,
     "shotEach": true,
     "maxShots": 10

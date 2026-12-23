@@ -231,13 +231,24 @@ async function readItems(page, cfg, timeout, shoot = null) {
   const rows = scope.locator(cfg.row);
   const details = locate(page, cfg.details, cfg.frame);
   const text = (loc) => loc.first().innerText({ timeout: 3000 }).then(squash).catch(() => '');
+  // expandAll: sub-groups inside the list that hide their rows until clicked (Busey groups the
+  // exceptions of one kind under a header). Each one that is on screen and still closed is opened.
+  if (cfg.expandAll) {
+    for (let n = 0; n < 20; n++) {
+      const closed = scope.locator(cfg.expandAll).first();
+      if (!(await closed.isVisible().catch(() => false))) break;
+      await closed.click({ timeout });
+      await page.waitForTimeout(400);
+    }
+  }
   const total = await rows.count();
   const items = [];
   const shots = []; // one picture per item, taken while that item's details are on screen
   for (let i = 0; i < Math.min(total, cfg.max ?? 15); i++) {
     const row = rows.nth(i);
     const rowText = await row.innerText({ timeout });
-    const rowAmount = cfg.rowAmount ? await text(row.locator(cfg.rowAmount)) : '';
+    // Without a named spot for the amount, the money figure in the row's own text is used.
+    const rowAmount = cfg.rowAmount ? await text(row.locator(cfg.rowAmount)) : (/\$\s?[\d,]+\.\d{2}/.exec(rowText) || [''])[0];
     await row.scrollIntoViewIfNeeded({ timeout });
     // The row itself takes the click. On FCB the parts inside a row do not accept clicks, so
     // "rowClick" is left unset there; a bank file may name an inner spot where that is needed.
@@ -272,8 +283,8 @@ async function readItems(page, cfg, timeout, shoot = null) {
           cfg.fieldLabel || null,
         ),
       );
-      const check = pairs['Check Number'] || pairs['Serial Number'] || '';
-      const payee = pairs.Payee || pairs['Payee Name'] || '';
+      const check = pairs['Check Number'] || pairs['Serial Number'] || pairs['Check #'] || '';
+      const payee = pairs.Payee || pairs['Payee Name'] || pairs['Issued Payee'] || '';
       // "description": a bank that shows the description as free lines without a label (Busey) names
       // where those lines are; "accountLabel": the label that carries the account (Busey: Client ID).
       const free = cfg.description ? squash((await details.locator(cfg.description).allInnerTexts().catch(() => [])).join(' ')) : '';
@@ -331,10 +342,11 @@ async function dumpStructure(page, cfg, file) {
   const root = locate(page, cfg.inspectRoot || cfg.details, cfg.frame);
   const tree = await root.evaluate((el) => {
     const walk = (node, depth) => {
-      if (depth > 9) return null;
+      if (depth > 18) return null;
       const own = [...node.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(' ').slice(0, 80);
       return {
         tag: node.tagName.toLowerCase(),
+        id: node.id || undefined,
         cls: (typeof node.className === 'string' && node.className.trim().slice(0, 80)) || undefined,
         testId: node.getAttribute('test-id') || undefined,
         role: node.getAttribute('role') || undefined,
@@ -431,6 +443,7 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
   let itemsTotal = 0;
   let itemsError = '';
   let inspectFile = '';
+  let inspectRows = false;
   let navFile = '';
   let result;
 
@@ -493,7 +506,15 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
         if (bank.items.prepareSteps) page = await runSteps(page, bank.items.prepareSteps, {}, null, Math.min(timeout, bank.items.timeoutMs ?? 8000));
         // A short limit per action: if the list cannot be read, the picture must not be held up long.
         let itemShots = [];
-        ({ items, total: itemsTotal, shots: itemShots } = await readItems(page, bank.items, Math.min(timeout, bank.items.timeoutMs ?? 8000), shoot));
+        let itemCfg = bank.items;
+        // PC inspect only: on a day with nothing pending, read the rows of the list named by
+        // inspectRow instead (already-decisioned items), so the reading can be checked on real
+        // rows. The result is marked so it is never mistaken for pending items.
+        if (inspect && bank.items.inspectRow && (count ?? 0) - (decided ?? 0) <= 0) {
+          itemCfg = { ...bank.items, row: bank.items.inspectRow };
+          inspectRows = true;
+        }
+        ({ items, total: itemsTotal, shots: itemShots } = await readItems(page, itemCfg, Math.min(timeout, bank.items.timeoutMs ?? 8000), shoot));
         // Only a complete set replaces the overview; anything less keeps the overview picture.
         if (itemShots.length && itemShots.length === Math.min(items.length, bank.items.maxShots ?? 10)) {
           shots.splice(0, shots.length, ...itemShots.map((file, i) => ({ last4: label, file, item: i + 1 })));
@@ -506,7 +527,7 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
         log('The item list could not be read; posting the picture without it.');
       }
     }
-    result = { status: 'ok', shots, count, decided, items, itemsTotal, ...(itemsError ? { itemsError } : {}), ...(inspectFile ? { inspectFile } : {}), ...(navFile ? { navFile } : {}) };
+    result = { status: 'ok', shots, count, decided, items, itemsTotal, ...(itemsError ? { itemsError } : {}), ...(inspectFile ? { inspectFile } : {}), ...(inspectRows ? { inspectRows: 'the items listed are already-decisioned ones, read for checking only' } : {}), ...(navFile ? { navFile } : {}) };
   } catch (err) {
     const diagnostic = path.join(ensureDir(path.join(dataDir, 'diagnostics')), `${bankName}-${stamp()}.png`);
     await page.screenshot({ path: diagnostic }).catch(() => {});
