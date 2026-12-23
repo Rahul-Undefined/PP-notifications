@@ -1,0 +1,73 @@
+{
+  "_note": "Busey Business Access (ba.busey.com) hands over to a separate Positive Pay site (centrixsecure.com) that opens in a SECOND TAB: menu > Other Services > Positive Pay > LOGIN > CONTINUE. There: Exception Processing > Quick Exception Processing shows the groups 'Decisions Needed (n)', 'Decisioned (n)' and 'Total (n)'; a group opens when its header is clicked and an exception shows its details when its row is clicked. Path taken from a screen recording of 23 Dec 2026. The names of the page elements are still TODO: they are read from one registration visit (register-device.ps1 -Bank BUSEY), after which this file is completed. The bot may click only what is listed here: never Pay, Return or Add Rule (the details pane shows them for every exception). Log off happens twice: in the Positive Pay tab (gear > Log Out) and in the first tab (menu > Log Out).",
+  "bank": "BUSEY",
+  "accounts": {
+    "_note": "Last four digits of the Client ID in the alert email. Client and owner names are NOT kept here (this repository is public): the Teams flow reads them from the PositivePayRouting list, key BUSEY-<last4>.",
+    "7790": true
+  },
+  "perAccount": false,
+  "loginUrl": "https://ba.busey.com/dbiqp/dashboard",
+  "registerHelp": [
+    "1. Log in (Customer ID, User ID, password). If the bank asks for a one-time code, enter it yourself; if it offers to remember or register this device, accept.",
+    "2. Menu (top left) > Other Services > Positive Pay > LOGIN > CONTINUE. A second tab opens.",
+    "3. In the second tab: Exception Processing > Quick Exception Processing. Click 'Decisions Needed' and 'Decisioned' so both lists open, then click ONE exception so its details show.",
+    "   Do NOT click Pay, Return or Add Rule.",
+    "4. Log out twice: gear icon > Log Out in the second tab, then menu > Log Out in the first tab.",
+    "5. CLOSE the browser window. This script continues by itself."
+  ],
+  "loginSteps": [
+    { "type": "fill", "selector": "TODO customer id field", "value": "{cred.companyId}" },
+    { "type": "fill", "selector": "TODO user id field", "value": "{cred.userId}" },
+    { "type": "fill", "selector": "TODO password field", "value": "{cred.password}" },
+    { "type": "click", "selector": "TODO sign in button" }
+  ],
+  "loggedInSelector": "TODO something only on screen while logged in (the menu button)",
+  "stopIfVisible": [
+    "text=/secure access code|verification code|one[- ]time (pass)?code|security code|passcode/i",
+    "text=/register (this )?device|security question/i",
+    "text=/captcha|are you a robot|unusual activity/i",
+    "text=/password (has )?expired|change your password|account (is )?locked|locked out/i",
+    "text=/(invalid|incorrect) (login|user|password|credentials|customer)|(login|password) (is |was )?(invalid|incorrect)|unable to (log|sign) you in/i"
+  ],
+  "steps": [
+    { "type": "menuClick", "via": "TODO menu button", "selector": "TODO Other Services", "tries": 3 },
+    { "type": "menuClick", "via": "TODO Other Services", "selector": "TODO Positive Pay link", "until": "TODO LOGIN button on the hand-over page" },
+    { "type": "click", "selector": "TODO LOGIN button on the hand-over page" },
+    { "type": "clickNewTab", "selector": "TODO CONTINUE button of the leave-site notice" },
+    { "type": "click", "selector": "TODO Quick Exception Processing link" },
+    { "type": "waitFor", "selector": "TODO Decisions Needed header" }
+  ],
+  "loaded": {
+    "_note": "Positive proof the data is on screen: the list's own headers. 'Total (n)' counts every exception of the day, 'Decisioned (n)' those that already have a decision, so still-pending = total - decisioned.",
+    "selector": "TODO the exceptions card",
+    "countPattern": "Total\\s*\\(\\s*(\\d+)\\s*\\)",
+    "decidedPattern": "Decisioned\\s*\\(\\s*(\\d+)\\s*\\)",
+    "waitForItemsMs": 20000
+  },
+  "screenshot": { "selector": "TODO the exceptions card" },
+  "items": {
+    "_note": "Each row of the Decisions Needed group is clicked in turn and its details are read. Only rows of that group are clicked.",
+    "prepareSteps": [
+      { "type": "click", "selector": "TODO Decisions Needed header", "unlessVisible": "TODO a row of the Decisions Needed group" }
+    ],
+    "row": "TODO a row of the Decisions Needed group",
+    "rowAmount": "TODO amount inside a row",
+    "details": "TODO details pane",
+    "amount": "TODO amount in the details pane",
+    "type": "TODO heading of the details pane",
+    "field": "TODO one label-value pair in the details pane",
+    "accountLabel": "Client ID",
+    "description": "TODO the free text lines under the pairs",
+    "max": 15,
+    "shotEach": true,
+    "maxShots": 10
+  },
+  "logoutSteps": [
+    { "type": "useTab", "which": "last" },
+    { "type": "click", "selector": "TODO gear icon in the Positive Pay tab", "optional": true },
+    { "type": "click", "selector": "TODO Log Out in the Positive Pay tab", "optional": true },
+    { "type": "useTab", "which": "first" },
+    { "type": "click", "selector": "TODO menu button", "unlessVisible": "TODO Log Out link in the menu" },
+    { "type": "click", "selector": "TODO Log Out link in the menu" }
+  ]
+}

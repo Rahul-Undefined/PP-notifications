@@ -50,18 +50,36 @@ async function untilStable(page, locator, timeout, { reads = 3, everyMs = 1500 }
 }
 
 /**
- * Step options: "frame" (iframe selector the element lives in) and "unlessVisible" (skip the step
- * when that selector is already on screen, e.g. do not click a menu group that is already open).
+ * Step options: "frame" (iframe selector the element lives in), "unlessVisible" (skip the step
+ * when that selector is already on screen, e.g. do not click a menu group that is already open)
+ * and "optional" (try briefly, carry on if it is not there: used when logging off, where a page
+ * may or may not have been reached).
+ *
+ * Some banks open Positive Pay in a second browser tab (Busey, 23 Dec 2026). "clickNewTab" clicks
+ * and carries on in the tab that opens; "useTab" goes back to the first tab or on to the newest.
+ * @returns the tab the steps ended on
  */
-export async function runSteps(page, steps, vars, creds, timeout) {
+export async function runSteps(startPage, steps, vars, creds, fullTimeout) {
+  let page = startPage;
   for (const [i, step] of steps.entries()) {
     const selector = step.selector ? fillTemplate(step.selector, vars, null) : '';
-    const what = `${step.type} ${selector || step.url || ''}`.trim();
+    const what = `${step.type} ${selector || step.url || step.which || ''}`.trim();
     const target = () => locate(page, selector, step.frame);
+    const timeout = step.optional ? Math.min(fullTimeout, step.timeoutMs ?? 5000) : fullTimeout;
     try {
       if (step.unlessVisible && (await locate(page, fillTemplate(step.unlessVisible, vars, null), step.frame).isVisible().catch(() => false))) continue;
       if (step.type === 'goto') await page.goto(fillTemplate(step.url, vars, null), { timeout });
       else if (step.type === 'click') await target().click({ timeout });
+      else if (step.type === 'clickNewTab') {
+        const [tab] = await Promise.all([page.context().waitForEvent('page', { timeout }), target().click({ timeout })]);
+        await tab.waitForLoadState('domcontentloaded', { timeout });
+        page = tab;
+      }
+      else if (step.type === 'useTab') {
+        const tabs = page.context().pages().filter((p) => !p.isClosed());
+        page = (step.which === 'first' ? tabs[0] : tabs.at(-1)) || page;
+        await page.bringToFront().catch(() => {});
+      }
       else if (step.type === 'menuClick') {
         // A menu entry that is only on screen while its parent ("via") is open. Seen on FCB after the
         // menu moved to a top bar (15 and 22 Dec 2026): the parent was clicked, the entry never showed
@@ -114,11 +132,13 @@ export async function runSteps(page, steps, vars, creds, timeout) {
       else if (step.type === 'pause') await page.waitForTimeout(step.ms ?? 1000);
       else throw new Error(`Unknown step type "${step.type}"`);
     } catch (err) {
+      if (step.optional) continue;
       // Only the first line of the browser error: later lines can echo the typed value.
-      const reason = String(err.message).split('\n')[0].replace(/^locator\.\w+: /, '');
+      const reason = String(err.message).split('\n')[0].replace(/^(locator|browserContext|page)\.\w+: /, '');
       throw new Error(`Step ${i + 1} failed (${what}): ${step.type === 'fill' ? 'could not fill the field correctly, so nothing was submitted' : reason}`);
     }
   }
+  return page;
 }
 
 async function anyVisible(page, selectors) {
@@ -226,11 +246,13 @@ async function readItems(page, cfg, timeout, shoot = null) {
     // The pane must show THIS row before it is read: the row is marked selected and, where both
     // are known, the amount in the pane equals the amount in the row. Otherwise the previous
     // item's details could be read twice.
+    // Only the money figure is compared: one bank shows "$1,718.68" in the pane, another "Amount: $1,718.68".
+    const money = (s) => (/\$\s?[\d,]+\.\d{2}/.exec(s) || [s])[0];
     const deadline = Date.now() + timeout;
     for (;;) {
       const selected = !cfg.rowActiveClass || (await row.evaluate((el, cls) => el.classList.contains(cls), cfg.rowActiveClass).catch(() => false));
       const paneAmount = cfg.amount && rowAmount ? await text(details.locator(cfg.amount)) : rowAmount;
-      if (selected && paneAmount === rowAmount) break;
+      if (selected && money(paneAmount) === money(rowAmount)) break;
       if (Date.now() > deadline) throw new Error(`the details of item ${i + 1} did not open`);
       await page.waitForTimeout(250);
     }
@@ -252,11 +274,14 @@ async function readItems(page, cfg, timeout, shoot = null) {
       );
       const check = pairs['Check Number'] || pairs['Serial Number'] || '';
       const payee = pairs.Payee || pairs['Payee Name'] || '';
+      // "description": a bank that shows the description as free lines without a label (Busey) names
+      // where those lines are; "accountLabel": the label that carries the account (Busey: Client ID).
+      const free = cfg.description ? squash((await details.locator(cfg.description).allInnerTexts().catch(() => [])).join(' ')) : '';
       items.push({
-        amount: (cfg.amount && (await text(details.locator(cfg.amount)))) || rowAmount || (/\$\s?[\d,]+\.\d{2}/.exec(shown) || [''])[0],
+        amount: money((cfg.amount && (await text(details.locator(cfg.amount)))) || rowAmount || (/\$\s?[\d,]+\.\d{2}/.exec(shown) || [''])[0]),
         type: cfg.type ? await text(details.locator(cfg.type)) : '',
-        description: pairs.Description || [check && `Check ${check}`, payee].filter(Boolean).join(' - ') || pairs['Company Name'] || pairs['Individual Name'] || '',
-        account: last4(pairs['Account Name'] || pairs['Account Number'] || ''),
+        description: pairs.Description || free || [check && `Check ${check}`, payee].filter(Boolean).join(' - ') || pairs['Company Name'] || pairs['Individual Name'] || '',
+        account: last4((cfg.accountLabel && pairs[cfg.accountLabel]) || pairs['Account Name'] || pairs['Account Number'] || ''),
       });
     } else {
       items.push(parseItem(rowText, shown, cfg.labels));
@@ -283,13 +308,18 @@ async function login(page, bank, creds, timeout, onSubmitted) {
   throw new NeedsHuman('Login did not reach the home page in time.');
 }
 
-/** Logs off and confirms it. Throws when the session cannot be seen to have ended. */
-async function logout(page, bank, graceMs = 0) {
+/**
+ * Logs off and confirms it. Throws when the session cannot be seen to have ended.
+ * @param page    the tab the login was made in; "logged in" is judged there
+ * @param current the tab the run is on now (a second tab at banks that open one); the log-off
+ *                steps start there and say themselves when to go back to the first tab
+ */
+async function logout(page, bank, graceMs = 0, current = page) {
   const link = page.locator(bank.loggedInSelector).first();
   // After a login that timed out the home page may still be on its way: look for it briefly.
   if (graceMs) await link.waitFor({ state: 'visible', timeout: graceMs }).catch(() => {});
   if (!(await link.isVisible().catch(() => false))) return; // never got in: nothing to log off
-  await runSteps(page, bank.logoutSteps || [], {}, null, 10000);
+  await runSteps(current.isClosed() ? page : current, bank.logoutSteps || [], {}, null, 10000);
   await link.waitFor({ state: 'hidden', timeout: 10000 });
 }
 
@@ -361,7 +391,7 @@ let active = null;
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, async () => {
     try {
-      if (active) await logout(active.page, active.bank);
+      if (active) await logout(active.home, active.bank, 0, active.page());
     } catch {
       /* nothing more can be done here */
     }
@@ -405,19 +435,22 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
   const context = browser
     ? await browser.newContext({ storageState: state, viewport: cfg.viewport })
     : await chromium.launchPersistentContext(ensureDir(path.join(dataDir, `profile-${bankName.toLowerCase()}`)), { ...launch, viewport: cfg.viewport });
-  const page = context.pages()[0] || (await context.newPage());
+  // home = the tab the login is made in. page = the tab the run is on: the same one, except at a
+  // bank that opens Positive Pay in a second tab.
+  const home = context.pages()[0] || (await context.newPage());
+  let page = home;
   let submitted = false; // credentials were sent, so a bank session may exist
   let loggedIn = false;
   try {
-    await login(page, bank, creds, timeout, () => { submitted = true; active = { page, bank }; });
+    await login(home, bank, creds, timeout, () => { submitted = true; active = { home, page: () => page, bank }; });
     loggedIn = true;
-    active = { page, bank };
+    active = { home, page: () => page, bank };
     if (inspect) navFile = await dumpNav(page, path.join(outDir, `${bankName}-nav-${stamp()}.json`));
     // perAccount:false = the portal shows every account's exceptions on one page, so one picture per run.
     const rounds = bank.perAccount === false ? [wanted.join('+')] : wanted;
     for (const acct of rounds) {
       const vars = { account: acct, last4: acct };
-      await runSteps(page, bank.steps, vars, null, timeout);
+      page = await runSteps(page, bank.steps, vars, null, timeout);
       if (bank.loaded) ({ total: count, decided } = await waitLoaded(page, bank.loaded, expectAtLeast, timeout));
       const file = path.join(outDir, `${bankName}-${acct}-${stamp()}.png`);
       if (bank.screenshot?.selector) await locate(page, fillTemplate(bank.screenshot.selector, vars, null), bank.screenshot.frame).screenshot({ path: file });
@@ -432,7 +465,7 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
           // PC inspect only: optional extra steps (e.g. show already-decisioned rows too) so the list
           // has rows to look at on a day when nothing is pending. Never used for a posted picture.
           if (bank.items.inspectSteps) {
-            await runSteps(page, bank.items.inspectSteps, {}, null, timeout);
+            page = await runSteps(page, bank.items.inspectSteps, {}, null, timeout);
             await untilStable(page, locate(page, bank.items.inspectRoot || bank.items.details, bank.items.frame), timeout);
           }
           inspectFile = await dumpStructure(page, bank.items, path.join(outDir, `${bankName}-inspect-${stamp()}.json`));
@@ -447,6 +480,10 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
               return file;
             }
           : null;
+        // prepareSteps: what must be done before the rows can be seen, e.g. open the group that
+        // holds the pending items (Busey). Only what the bank file lists; each step may be skipped
+        // with unlessVisible when the rows are already showing.
+        if (bank.items.prepareSteps) page = await runSteps(page, bank.items.prepareSteps, {}, null, Math.min(timeout, bank.items.timeoutMs ?? 8000));
         // A short limit per action: if the list cannot be read, the picture must not be held up long.
         let itemShots = [];
         ({ items, total: itemsTotal, shots: itemShots } = await readItems(page, bank.items, Math.min(timeout, bank.items.timeoutMs ?? 8000), shoot));
@@ -473,7 +510,7 @@ export async function capture({ bank: bankName, accounts, expectAtLeast = 0, ins
   } finally {
     if (submitted) {
       try {
-        await logout(page, bank, loggedIn ? 0 : 5000);
+        await logout(home, bank, loggedIn ? 0 : 5000, page);
       } catch {
         result = { ...result, logoutFailed: true };
         log('Log off could not be confirmed.');

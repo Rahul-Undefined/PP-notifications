@@ -26,4 +26,29 @@ export function parseFcb(text) {
   return [...seen.values()];
 }
 
-export const parsers = { FCB: parseFcb };
+/**
+ * Busey: the same "----- MESSAGE n -----" blocks, but the account is called "Client ID" (it can
+ * contain spaces, e.g. "NAME 9661", and runs up to the sentence "You currently have exceptions")
+ * and no exception count is given. The mail is only sent when something needs a decision, so the
+ * count is taken as "at least 1": the portal showing nothing at all then counts as a mismatch.
+ */
+export function parseBusey(text) {
+  const flat = String(text || '').replace(/\s+/g, ' ');
+  const seen = new Map();
+  for (const block of flat.split(/-{3,}\s*MESSAGE\s*\d+\s*-{3,}/i).slice(1)) {
+    const account = (/Client ID:\s*(.+?)\s*(?=You currently|The information contained|$)/i.exec(block)?.[1] || '').trim();
+    if (!account) continue;
+    const key = last4(account);
+    if (seen.has(key)) continue;
+    seen.set(key, {
+      account,
+      last4: key,
+      client: /Client:\s*(.+?)\s*Client ID:/i.exec(block)?.[1] || '',
+      date: /Date:\s*(.+?)\s*Subject:/i.exec(block)?.[1] || '',
+      exceptionCount: /have exceptions/i.test(block) ? 1 : NaN,
+    });
+  }
+  return [...seen.values()];
+}
+
+export const parsers = { FCB: parseFcb, BUSEY: parseBusey };

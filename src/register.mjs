@@ -21,7 +21,7 @@ function outline() {
   const attr = (el, n) => el.getAttribute(n) || undefined;
   const walk = (root, shadow) => {
     for (const el of root.querySelectorAll('*')) {
-      if (out.length >= 1500) return;
+      if (out.length >= 3000) return;
       const tag = el.tagName.toLowerCase();
       const custom = tag.includes('-');
       const r = el.getBoundingClientRect();
@@ -29,7 +29,11 @@ function outline() {
       const visible = r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
       const big = r.width >= 250 && r.height >= 150;
       const named = el.matches('a,button,select,option,input,textarea,iframe,table,h1,h2,h3,h4,label,[role],[test-id],[data-test],[id],[aria-label]');
-      if (visible && (named || custom || big)) {
+      // Portals built from plain divs (Busey's Positive Pay): also note what can be clicked and
+      // every piece of text that sits directly in an element.
+      const ownText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      const clickable = s.cursor === 'pointer';
+      if (visible && (named || custom || big || clickable || ownText)) {
         const leaf = custom || el.matches('a,button,option,label,h1,h2,h3,h4,[role=tab],[role=menuitem],[role=option],[role=button]');
         const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ');
         const item = {
@@ -43,6 +47,8 @@ function outline() {
           text: (leaf ? el.innerText || el.textContent || '' : own).replace(/\s+/g, ' ').trim().slice(0, 60) || undefined,
           box: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
           shadow: shadow || undefined,
+          click: clickable || undefined,
+          parent: el.parentElement ? `${el.parentElement.tagName.toLowerCase()}${el.parentElement.id ? '#' + el.parentElement.id : ''}${typeof el.parentElement.className === 'string' && el.parentElement.className.trim() ? '.' + el.parentElement.className.trim().split(/\s+/).slice(0, 4).join('.') : ''}` : undefined,
         };
         if (tag === 'select') item.selected = el.selectedOptions[0]?.text;
         if (custom && attr(el, 'type') !== 'password') {
@@ -57,11 +63,35 @@ function outline() {
   return out;
 }
 
+/** Runs inside the page. The body as a nested tree: tag, id, classes, a few attributes, own text. No input values. */
+function tree() {
+  let budget = 5000;
+  const walk = (node, depth) => {
+    if (depth > 22 || budget-- <= 0) return null;
+    const tag = node.tagName.toLowerCase();
+    if (/^(script|style|svg|path|noscript|link|meta)$/.test(tag)) return null;
+    const r = node.getBoundingClientRect();
+    const own = [...node.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(' ').slice(0, 80);
+    const attrs = Object.fromEntries([...node.attributes].filter((a) => /^(role|type|name|title|href|aria-|data-|ng-|test-id|for)/.test(a.name) && a.name !== 'value').slice(0, 8).map((a) => [a.name, a.value.slice(0, 60)]));
+    return {
+      tag,
+      id: node.id || undefined,
+      cls: (typeof node.className === 'string' && node.className.trim().slice(0, 100)) || undefined,
+      attrs: Object.keys(attrs).length ? attrs : undefined,
+      text: own || undefined,
+      shown: r.width > 0 && r.height > 0 ? undefined : false,
+      kids: [...node.children, ...(node.shadowRoot ? node.shadowRoot.children : [])].map((c) => walk(c, depth + 1)).filter(Boolean),
+    };
+  };
+  return walk(document.body, 0);
+}
+
 async function snapshot(page, file) {
   const frames = [];
   for (const frame of page.frames()) {
     const elements = await frame.evaluate(outline).catch(() => null);
-    if (elements) frames.push({ url: frame.url().split('?')[0], name: frame.name() || undefined, main: frame === page.mainFrame(), elements });
+    const body = elements ? await frame.evaluate(tree).catch(() => null) : null;
+    if (elements) frames.push({ url: frame.url().split('?')[0], name: frame.name() || undefined, main: frame === page.mainFrame(), elements, tree: body || undefined });
   }
   writeFileSync(file, JSON.stringify({ url: page.url().split('?')[0], at: new Date().toISOString(), frames }, null, 1));
 }
@@ -75,7 +105,8 @@ export async function register({ bank: bankName, drive }) {
   const bank = loadBank(bankName);
   if (!bank.loginUrl || bank.loginUrl.startsWith('TODO')) throw new Error(`banks/${bankName.toLowerCase()}.json has no loginUrl yet.`);
   const profile = ensureDir(path.join(dataDir, `profile-${bankName.toLowerCase()}`));
-  const notes = ensureDir(path.join(dataDir, 'discover'));
+  // One folder per bank (FCB's first visit, 4 Dec 2026, is in the folder above).
+  const notes = ensureDir(path.join(dataDir, 'discover', bankName.toLowerCase()));
 
   const context = await chromium.launchPersistentContext(profile, { channel: cfg.browserChannel, headless: !!drive && cfg.headless, viewport: drive ? cfg.viewport : null });
   let open = true;
@@ -85,27 +116,36 @@ export async function register({ bank: bankName, drive }) {
   if (drive) drive(page).catch((e) => log('test driver failed:', e.message)).finally(() => context.close().catch(() => {}));
   else {
     log('A browser window is open. In that window:');
-    log('  1. log in and enter the one-time code yourself; choose "Register device" when asked');
-    log('  2. open the Positive Pay exceptions page exactly as you normally would, set Status = Decision Needed');
-    log('  3. click Log Off and CLOSE the window. This script continues by itself.');
+    for (const line of bank.registerHelp || [
+      '1. log in and enter the one-time code yourself; choose "Register device" when asked',
+      '2. open the Positive Pay exceptions page exactly as you normally would, set Status = Decision Needed',
+      '3. click Log Off and CLOSE the window. This script continues by itself.',
+    ]) log(`  ${line}`);
   }
 
   // Note the structure of each settled page view (skipping login / one-time-code pages).
-  let seen = '';
-  let pending = '';
+  // Every open tab is watched: a bank may open Positive Pay in a second tab while the first one
+  // still has to be logged off afterwards (Busey).
+  const looks = new WeakMap(); // tab -> { seen, pending }
   let count = 0;
   while (open) {
     await sleep(drive ? 300 : 1500);
-    const current = context.pages().filter((p) => !p.isClosed()).at(-1);
-    if (!current || count >= 40) continue;
-    const url = current.url();
-    if (/login|mfa|signin|#otp/i.test(url)) continue;
-    const size = await current.evaluate(() => document.querySelectorAll('*').length + document.body.innerText.length).catch(() => -1);
-    const sig = `${url}|${size}`;
-    if (size < 0 || sig === seen) continue;
-    if (sig !== pending) { pending = sig; continue; } // wait until two looks agree = page settled
-    seen = sig;
-    await snapshot(current, path.join(notes, `${String(++count).padStart(2, '0')}.json`)).catch(() => count--);
+    for (const current of context.pages().filter((p) => !p.isClosed())) {
+      if (!open || count >= 60) break;
+      const look = looks.get(current) || { seen: '', pending: '' };
+      looks.set(current, look);
+      const url = current.url();
+      // Skip the login form and one-time-code pages. A password box on screen is the sign of the
+      // login form; the address alone is not (Busey's hand-over page to Positive Pay has "login" in it).
+      if (/mfa|#otp/i.test(url)) continue;
+      if (await current.locator('input[type=password]').first().isVisible().catch(() => false)) continue;
+      const size = await current.evaluate(() => document.querySelectorAll('*').length + document.body.innerText.length).catch(() => -1);
+      const sig = `${url}|${size}`;
+      if (size < 0 || sig === look.seen) continue;
+      if (sig !== look.pending) { look.pending = sig; continue; } // wait until two looks agree = page settled
+      look.seen = sig;
+      await snapshot(current, path.join(notes, `${String(++count).padStart(2, '0')}.json`)).catch(() => count--);
+    }
   }
 
   // The window is closed: session cookies are gone, what is left in the profile is the registered device.
